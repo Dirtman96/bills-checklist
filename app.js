@@ -90,7 +90,7 @@ try {
   var stillEl, totalEl, paidEl, barFill, ringValue, ringWrap, ringLabel, stillLabel;
   var eyebrow, shareBtn, resetBtn, deleteBtn, sheetTitle, demoFooter;
   var importText, importError, importGen = 0, importReturn = null;
-  var authSheet, authEmail, authCode, authCodeField, authSend, authVerify, authError, authNote;
+  var authSheet, authEmail, authCode, authCodeField, authSend, authVerify, authError, authNote, authStatus, authLink, authContinue;
   var authGen = 0, authReturn = null, authEmailSent = '';
   var signInBtn, signedInBox, accountEmail, signOutBtn, uploadLocalBtn, syncNote;
   var modalTitle, modalBody, modalLink, modalCancel, modalAlt, modalOk, modalActions, toastEl;
@@ -1311,8 +1311,10 @@ try {
     document.getElementById('auth-scrim').addEventListener('click', closeAuth);
     document.getElementById('auth-form').addEventListener('submit', sendCode);
     authVerify.addEventListener('click', verifyCode);
+    authContinue.addEventListener('click', pasteOrContinue);
     authEmail.addEventListener('input', clearAuthError);
     authCode.addEventListener('input', clearAuthError);
+    authLink.addEventListener('input', clearAuthError);
     demoFooter.addEventListener('click', loadDemo);
     document.getElementById('sheet-close').addEventListener('click', closeSheet);
     document.getElementById('sheet-scrim').addEventListener('click', closeSheet);
@@ -1358,6 +1360,9 @@ try {
     authVerify = document.getElementById('auth-verify');
     authError = document.getElementById('auth-error');
     authNote = document.getElementById('auth-note');
+    authStatus = document.getElementById('auth-status');
+    authLink = document.getElementById('auth-link');
+    authContinue = document.getElementById('auth-continue');
     signInBtn = document.getElementById('sign-in-btn');
     signedInBox = document.getElementById('signed-in');
     accountEmail = document.getElementById('account-email');
@@ -1754,13 +1759,94 @@ try {
     }, reduceMotion() ? 0 : 280);
   }
 
+  var SIGN_IN_TYPES = { signup: 1, invite: 1, magiclink: 1, recovery: 1, email_change: 1, email: 1 };
+
+  function parseSignInLink(raw) {
+    var text = String(raw || '').trim();
+    if (!text) throw new Error('Paste the Sign in link from the email.');
+    var found = text.match(/https?:\/\/[^\s<>"']+/i);
+    var urlText = (found ? found[0] : text).replace(/[)\].,>]+$/, '');
+    var url;
+    try { url = new URL(urlText); }
+    catch (err) {
+      throw new Error('That sign-in link could not be read. Copy it again without opening it.');
+    }
+    var hash = url.hash.charAt(0) === '#' ? url.hash.slice(1) : url.hash;
+    var hashParams = new URLSearchParams(hash);
+    var access = hashParams.get('access_token') || url.searchParams.get('access_token');
+    var refresh = hashParams.get('refresh_token') || url.searchParams.get('refresh_token');
+    if (access && refresh) {
+      return { kind: 'session', access_token: access, refresh_token: refresh };
+    }
+    var code = url.searchParams.get('code') || hashParams.get('code');
+    if (code) return { kind: 'code', code: code };
+    var tokenHash = url.searchParams.get('token') || hashParams.get('token');
+    if (tokenHash) {
+      var type = (url.searchParams.get('type') || hashParams.get('type') || 'magiclink').toLowerCase();
+      if (!SIGN_IN_TYPES[type]) type = 'magiclink';
+      return { kind: 'token_hash', token_hash: tokenHash, type: type };
+    }
+    throw new Error('That sign-in link is invalid or expired. Send a new email and paste the new link without opening it.');
+  }
+
+  function linkError() {
+    return 'That sign-in link is invalid or expired. Send a new email and paste the new link without opening it.';
+  }
+
+  function applySignInLink(parsed) {
+    var run;
+    if (parsed.kind === 'session') {
+      run = supabase.auth.setSession({ access_token: parsed.access_token, refresh_token: parsed.refresh_token });
+    } else if (parsed.kind === 'code') {
+      run = supabase.auth.exchangeCodeForSession(parsed.code);
+    } else {
+      run = supabase.auth.verifyOtp({ token_hash: parsed.token_hash, type: parsed.type });
+    }
+    authContinue.disabled = true;
+    return run.then(function (res) {
+      authContinue.disabled = false;
+      if (!res || res.error || !res.data || !res.data.session) showAuthError(linkError());
+    }, function () {
+      authContinue.disabled = false;
+      showAuthError(linkError());
+    });
+  }
+
+  function pasteOrContinue() {
+    if (!supabase) return;
+    clearAuthError();
+    var value = authLink.value.trim();
+    if (value) {
+      try { applySignInLink(parseSignInLink(value)); }
+      catch (err) { showAuthError(err.message); }
+      return;
+    }
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      showAuthError('Copy the Sign in link, then paste it into the box.');
+      authLink.focus();
+      return;
+    }
+    authContinue.disabled = true;
+    navigator.clipboard.readText().then(function (text) {
+      authContinue.disabled = false;
+      var pasted = String(text || '').trim();
+      if (!pasted) {
+        showAuthError('Copy the Sign in link, then tap Paste / Continue.');
+        return;
+      }
+      authLink.value = pasted;
+      try { applySignInLink(parseSignInLink(pasted)); }
+      catch (err) { showAuthError(err.message); }
+    }, function () {
+      authContinue.disabled = false;
+      showAuthError('Copy the Sign in link, then paste it into the box.');
+      authLink.focus();
+    });
+  }
+
   function sendCode(event) {
     event.preventDefault();
     if (!supabase) return;
-    if (!authCodeField.hidden && authCode.value.replace(/\D/g, '').length === 6) {
-      verifyCode();
-      return;
-    }
     clearAuthError();
     var email = authEmail.value.trim();
     if (!email || email.indexOf('@') < 1) {
@@ -1777,17 +1863,18 @@ try {
     }).then(function (res) {
       authSend.disabled = false;
       if (res.error) {
-        showAuthError(res.error.message || 'Could not send the code.');
+        showAuthError(res.error.message || 'Could not send the email.');
         return;
       }
       authEmailSent = email;
-      authCodeField.hidden = false;
-      authVerify.hidden = false;
-      if (authNote) authNote.textContent = 'Enter the 6-digit code sent to ' + email + '. Type it here — the email link opens Safari, which does not share this app.';
-      authCode.focus();
+      if (authStatus) {
+        authStatus.hidden = false;
+        authStatus.textContent = 'Email sent to ' + email + '.';
+      }
+      authLink.focus();
     }, function () {
       authSend.disabled = false;
-      showAuthError('Could not send the code.');
+      showAuthError('Could not send the email.');
     });
   }
 
@@ -1874,7 +1961,8 @@ try {
     formatCAD: formatCAD,
     buildShareUrl: buildShareUrl,
     monthLabel: monthLabel,
-    getState: function () { return state; }
+    getState: function () { return state; },
+    parseSignInLink: parseSignInLink
   };
 
   if (document.getElementById('app')) init();

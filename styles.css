@@ -833,7 +833,14 @@ h1 {
 #auth-form .btn + .btn,
 #auth-form .field { margin-top: 8px; }
 
-#auth-form .fine { margin: 0 0 12px; }
+#auth-form {
+  overflow: auto;
+  min-height: 0;
+}
+
+#auth-form .fine { margin: 12px 0; }
+
+#auth-link { min-height: 88px; }
 
 #save-btn {
   position: sticky;

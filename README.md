@@ -14,7 +14,7 @@ Open `index.html`. Add bills, tap the circle when one is paid, and filter by who
 
 On an iPhone Home Screen app, storage is separate from Safari and the icon does not keep a `#import=` hash. Copy the private link, then use **Import bills** and choose Replace or Merge.
 
-**Sign in** emails a 6-digit code to type in the app. That keeps the Home Screen app signed in. Only invited household members can sync; everyone else can still keep a list on the phone.
+**Sign in** emails a link. Copy that Sign in link and paste it in the app — opening it goes to Safari, which does not share storage with the Home Screen app. A 6-digit code still works if the email includes one. Only invited household members can sync; everyone else can still keep a list on the phone.
 
 ## Share a list
 

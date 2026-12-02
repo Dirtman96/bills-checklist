@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,650&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./styles.css?v=4">
   <style>html, body { background: #070b14; }</style>
 </head>
 <body>
@@ -181,17 +181,23 @@
         </button>
       </div>
       <form id="auth-form" autocomplete="on" novalidate>
-        <p id="auth-note" class="fine">We'll email a 6-digit code. Type it here so this Home Screen app stays signed in.</p>
+        <p id="auth-status" class="fine" hidden></p>
         <label class="field">
           <span>Email</span>
           <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@email.com">
         </label>
         <button type="submit" class="btn primary" id="auth-send">Send code</button>
-        <label class="field" id="auth-code-field" hidden>
+        <p id="auth-note" class="fine">The email has a Sign in link. Don't open it — copy the link and paste it here.</p>
+        <label class="field">
+          <span>Paste sign-in link</span>
+          <textarea id="auth-link" rows="3" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="https://…"></textarea>
+        </label>
+        <button type="button" class="btn primary" id="auth-continue">Paste / Continue</button>
+        <label class="field" id="auth-code-field">
           <span>6-digit code</span>
           <input id="auth-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">
         </label>
-        <button type="button" class="btn primary" id="auth-verify" hidden>Verify code</button>
+        <button type="button" class="btn ghost" id="auth-verify">Verify code</button>
         <p id="auth-error" class="hint" hidden></p>
       </form>
     </div>
@@ -213,6 +219,6 @@
 
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p class="noscript">Bills Checklist needs JavaScript. It still keeps your list only in this browser.</p></noscript>
-  <script type="module" src="./app.js?v=3"></script>
+  <script type="module" src="./app.js?v=4"></script>
 </body>
 </html>
