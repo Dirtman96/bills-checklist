@@ -292,6 +292,8 @@ h1 {
   margin-top: 12px;
 }
 
+#import-btn { grid-column: 1 / -1; }
+
 .actions .btn {
   display: flex;
   align-items: center;
@@ -595,6 +597,14 @@ h1 {
   line-height: 1.45;
 }
 
+.empty .tip {
+  margin: 10px auto 2px;
+  max-width: 34ch;
+  color: #d7fff6;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
 .empty .btn { width: 100%; margin-top: 10px; }
 
 .btn {
@@ -681,6 +691,7 @@ h1 {
 }
 
 #sheet,
+#import-sheet,
 #modal {
   position: fixed;
   inset: 0;
@@ -689,18 +700,25 @@ h1 {
 
 #modal { z-index: 40; }
 
-#sheet[hidden],
-#modal[hidden] { display: none !important; }
-
 #sheet .scrim,
+#import-sheet .scrim,
 #modal .scrim {
   position: absolute;
   inset: 0;
   background: rgba(4, 6, 14, 0.62);
 }
 
-#sheet .scrim { opacity: 0; transition: opacity 0.25s ease; }
-#sheet.open .scrim { opacity: 1; }
+#sheet .scrim,
+#import-sheet .scrim {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+#sheet.open .scrim,
+#import-sheet.open .scrim {
+  opacity: 1;
+  pointer-events: auto;
+}
 
 .sheet {
   position: absolute;
@@ -723,7 +741,8 @@ h1 {
   transition: transform 0.32s cubic-bezier(0.2, 0.9, 0.2, 1);
 }
 
-#sheet.open .sheet { transform: translate(-50%, 0); }
+#sheet.open .sheet,
+#import-sheet.open .sheet { transform: translate(-50%, 0); }
 
 .grabber {
   width: 42px;
@@ -771,7 +790,8 @@ h1 {
   min-height: 0;
 }
 
-#bill-form .btn { width: 100%; }
+#bill-form .btn,
+#import-form .btn { width: 100%; }
 
 #save-btn {
   position: sticky;
@@ -799,6 +819,7 @@ h1 {
 
 .field input,
 .field select,
+.field textarea,
 .money-input {
   width: 100%;
   min-height: 48px;
@@ -809,7 +830,14 @@ h1 {
   font-size: 16px;
 }
 
-.field input::placeholder { color: #7f8eac; }
+.field input::placeholder,
+.field textarea::placeholder { color: #7f8eac; }
+
+.field textarea {
+  min-height: 148px;
+  line-height: 1.4;
+  resize: vertical;
+}
 
 .money-input {
   display: flex;
@@ -832,6 +860,7 @@ h1 {
 }
 
 .field input.invalid,
+.field textarea.invalid,
 .money-input.invalid,
 .field select.invalid { border-color: var(--rose); }
 
@@ -936,6 +965,11 @@ select {
   gap: 8px;
   margin-top: 16px;
 }
+
+.modal-actions.choice { grid-template-columns: 1fr; }
+.modal-actions.choice #modal-ok { order: 1; }
+.modal-actions.choice #modal-alt { order: 2; }
+.modal-actions.choice #modal-cancel { order: 3; }
 
 .modal-actions.single { grid-template-columns: 1fr; }
 

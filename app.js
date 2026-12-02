@@ -62,10 +62,11 @@
   var sheetReturn = null;
   var toastTimer = 0;
 
-  var appEl, listEl, filtersEl, formEl, sheetEl, modalEl;
+  var appEl, listEl, filtersEl, formEl, sheetEl, importSheet, modalEl;
   var stillEl, totalEl, paidEl, barFill, ringValue, ringWrap, ringLabel, stillLabel;
   var eyebrow, shareBtn, resetBtn, deleteBtn, sheetTitle, demoFooter;
-  var modalTitle, modalBody, modalLink, modalCancel, modalOk, modalActions, toastEl;
+  var importText, importError, importGen = 0, importReturn = null;
+  var modalTitle, modalBody, modalLink, modalCancel, modalAlt, modalOk, modalActions, toastEl;
 
   function monthKey(date) {
     var d = date || new Date();
@@ -363,9 +364,11 @@
   function syncLock() {
     var modalOpen = modalEl && !modalEl.hidden;
     var sheetOpen = sheetEl && !sheetEl.hidden && sheetEl.classList.contains('open');
-    document.body.classList.toggle('lock', modalOpen || sheetOpen);
-    if (appEl) appEl.inert = modalOpen || sheetOpen;
+    var importOpen = importSheet && !importSheet.hidden && importSheet.classList.contains('open');
+    document.body.classList.toggle('lock', modalOpen || sheetOpen || importOpen);
+    if (appEl) appEl.inert = modalOpen || sheetOpen || importOpen;
     if (sheetEl) sheetEl.inert = Boolean(modalOpen);
+    if (importSheet) importSheet.inert = Boolean(modalOpen);
   }
 
   function ask(opts) {
@@ -382,6 +385,15 @@
         modalCancel.textContent = opts.cancelText || 'Cancel';
       }
       modalActions.classList.toggle('single', modalCancel.hidden);
+      if (opts.altText) {
+        modalAlt.hidden = false;
+        modalAlt.textContent = opts.altText;
+        modalActions.classList.add('choice');
+      } else {
+        modalAlt.hidden = true;
+        modalAlt.textContent = '';
+        modalActions.classList.remove('choice');
+      }
       if (opts.verbatim) {
         modalLink.hidden = false;
         modalLink.value = opts.verbatim;
@@ -629,13 +641,17 @@
     wrap.insertAdjacentHTML('afterbegin', EMPTY_ART);
     wrap.appendChild(el('h2', null, 'No bills yet'));
     var copy = el('p', null, 'Add what you owe this month. It stays in this browser only — nothing is sent anywhere.');
-    var add = el('button', 'btn primary', 'Add a bill');
+    var tip = el('p', 'tip', 'Using the Home Screen app? Copy your private link and tap Import bills.');
+    var importBtn = el('button', 'btn primary', 'Import bills');
+    importBtn.type = 'button';
+    importBtn.dataset.action = 'import';
+    var add = el('button', 'btn ghost', 'Add a bill');
     add.type = 'button';
     add.dataset.action = 'add';
     var demo = el('button', 'btn ghost', 'Try demo data');
     demo.type = 'button';
     demo.dataset.action = 'demo';
-    wrap.append(copy, add, demo);
+    wrap.append(copy, tip, importBtn, add, demo);
     return wrap;
   }
 
@@ -903,6 +919,139 @@
     fallback();
   }
 
+  function billKey(b) {
+    return [b.bill, b.amount, b.due, b.payFrom, b.who, b.category].join('\u0001');
+  }
+
+  function tokenFromPaste(raw) {
+    var text = String(raw || '').trim();
+    if (!text) throw new Error('Paste your private link, or just the token.');
+    var marker = '#import=';
+    var idx = text.indexOf(marker);
+    if (idx === -1) {
+      var encoded = '%23import=';
+      var encIdx = text.toLowerCase().indexOf(encoded);
+      if (encIdx !== -1) {
+        text = text.slice(encIdx + encoded.length);
+        idx = 0;
+        marker = '';
+      }
+    }
+    if (idx !== -1) {
+      var token = marker ? text.slice(idx + marker.length) : text;
+      token = token.split(/[\s&]/)[0];
+      try { token = decodeURIComponent(token); } catch (err) { /* keep raw */ }
+      token = token.replace(/\s+/g, '');
+      if (!token) throw new Error('That link is missing the import token.');
+      return token;
+    }
+    var compact = text.replace(/\s+/g, '');
+    if (/^[A-Za-z0-9\-_]+={0,2}$/.test(compact) && compact.replace(/=+$/g, '').length >= 32) return compact;
+    throw new Error('Paste the full private link, or just the part after #import=.');
+  }
+
+  function showImportError(message) {
+    importError.hidden = false;
+    importError.textContent = message;
+    importText.classList.add('invalid');
+    importText.setAttribute('aria-invalid', 'true');
+  }
+
+  function clearImportError() {
+    importError.hidden = true;
+    importError.textContent = '';
+    importText.classList.remove('invalid');
+    importText.removeAttribute('aria-invalid');
+  }
+
+  function openImport() {
+    if (sheetEl && !sheetEl.hidden) closeSheet();
+    clearImportError();
+    importGen += 1;
+    importReturn = document.activeElement;
+    importSheet.hidden = false;
+    importSheet.classList.remove('open');
+    syncLock();
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        importSheet.classList.add('open');
+        syncLock();
+        importText.focus();
+      });
+    });
+  }
+
+  function closeImport() {
+    var gen = ++importGen;
+    var back = importReturn;
+    importSheet.classList.remove('open');
+    syncLock();
+    setTimeout(function () {
+      if (gen !== importGen) return;
+      importSheet.hidden = true;
+      syncLock();
+      if (back && back.isConnected && typeof back.focus === 'function') {
+        try { back.focus(); } catch (err) { /* ignore */ }
+      }
+    }, reduceMotion() ? 0 : 280);
+  }
+
+  function replaceBills(bills) {
+    state.bills = bills;
+    save();
+    setFilter('all');
+    renderAll();
+    toast('Loaded ' + billsWord(bills.length));
+  }
+
+  function mergeBills(bills) {
+    var seen = new Set(state.bills.map(billKey));
+    var added = 0;
+    bills.forEach(function (bill) {
+      var key = billKey(bill);
+      if (seen.has(key)) return;
+      seen.add(key);
+      state.bills.push(bill);
+      added += 1;
+    });
+    save();
+    setFilter('all');
+    renderAll();
+    toast(added ? 'Added ' + billsWord(added) : 'Those bills are already on this device.');
+  }
+
+  function submitImport(event) {
+    event.preventDefault();
+    clearImportError();
+    var token;
+    try { token = tokenFromPaste(importText.value); }
+    catch (err) {
+      showImportError(err.message);
+      importText.focus();
+      return;
+    }
+    var bills;
+    try { bills = decodeBills(token); }
+    catch (err2) {
+      showImportError(err2.message || 'That import link could not be read.');
+      importText.focus();
+      return;
+    }
+    ask({
+      title: 'Load bills?',
+      message: 'Load ' + billsWord(bills.length) + ' onto this device?',
+      confirmText: 'Replace',
+      altText: 'Merge',
+      cancelText: 'Cancel'
+    }).then(function (choice) {
+      if (choice !== true && choice !== 'merge') return;
+      if (choice === 'merge') mergeBills(bills);
+      else replaceBills(bills);
+      importText.value = '';
+      closeImport();
+    });
+  }
+
   function readImportToken() {
     var hash = location.hash || '';
     var prefix = '#import=';
@@ -973,6 +1122,7 @@
     var target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest('[data-action="demo"]')) { loadDemo(); return; }
+    if (target.closest('[data-action="import"]')) { openImport(); return; }
     if (target.closest('[data-action="add"]')) { openNew(); return; }
     if (target.closest('[data-action="show-all"]')) { setFilter('all'); return; }
     var check = target.closest('.check');
@@ -1005,6 +1155,11 @@
       if (!sheetEl.hidden) {
         event.preventDefault();
         closeSheet();
+        return;
+      }
+      if (importSheet && !importSheet.hidden) {
+        event.preventDefault();
+        closeImport();
       }
       return;
     }
@@ -1012,6 +1167,7 @@
     var root = null;
     if (!modalEl.hidden) root = modalEl.querySelector('.modal-card');
     else if (!sheetEl.hidden) root = sheetEl.querySelector('.sheet');
+    else if (importSheet && !importSheet.hidden) root = importSheet.querySelector('.sheet');
     if (!root) return;
     var nodes = visibleFields(root);
     if (!nodes.length) return;
@@ -1028,7 +1184,7 @@
 
   function onStorage(event) {
     if (event.key !== KEY) return;
-    if ((sheetEl && !sheetEl.hidden) || (modalEl && !modalEl.hidden)) return;
+    if ((sheetEl && !sheetEl.hidden) || (importSheet && !importSheet.hidden) || (modalEl && !modalEl.hidden)) return;
     state = loadState();
     renderAll();
   }
@@ -1066,12 +1222,18 @@
     document.getElementById('add-btn').addEventListener('click', openNew);
     shareBtn.addEventListener('click', shareList);
     resetBtn.addEventListener('click', resetMonth);
+    document.getElementById('import-btn').addEventListener('click', openImport);
+    document.getElementById('import-close').addEventListener('click', closeImport);
+    document.getElementById('import-scrim').addEventListener('click', closeImport);
+    document.getElementById('import-form').addEventListener('submit', submitImport);
+    importText.addEventListener('input', clearImportError);
     demoFooter.addEventListener('click', loadDemo);
     document.getElementById('sheet-close').addEventListener('click', closeSheet);
     document.getElementById('sheet-scrim').addEventListener('click', closeSheet);
     deleteBtn.addEventListener('click', deleteBill);
     formEl.addEventListener('submit', saveForm);
     modalOk.addEventListener('click', function () { closeModal(true); });
+    modalAlt.addEventListener('click', function () { closeModal('merge'); });
     modalCancel.addEventListener('click', function () { closeModal(false); });
     document.getElementById('modal-scrim').addEventListener('click', function () {
       closeModal(modalCancel.hidden ? true : false);
@@ -1099,6 +1261,9 @@
     filtersEl = document.getElementById('filters');
     formEl = document.getElementById('bill-form');
     sheetEl = document.getElementById('sheet');
+    importSheet = document.getElementById('import-sheet');
+    importText = document.getElementById('import-text');
+    importError = document.getElementById('import-error');
     modalEl = document.getElementById('modal');
     stillEl = document.getElementById('still');
     totalEl = document.getElementById('total');
@@ -1118,6 +1283,7 @@
     modalBody = document.getElementById('modal-body');
     modalLink = document.getElementById('modal-link');
     modalCancel = document.getElementById('modal-cancel');
+    modalAlt = document.getElementById('modal-alt');
     modalOk = document.getElementById('modal-ok');
     modalActions = document.getElementById('modal-actions');
     toastEl = document.getElementById('toast');

@@ -12,6 +12,8 @@ Open `index.html`. Add bills, tap the circle when one is paid, and filter by who
 
 **Try demo data** loads five obviously fake bills (for example “Example Rent”) so the layout can be previewed. `sample.html` opens the same fake list through the import link.
 
+On an iPhone Home Screen app, storage is separate from Safari and the icon does not keep a `#import=` hash. Copy the private link, then use **Import bills** and choose Replace or Merge.
+
 ## Share a list
 
 **Share list** builds a link to the current bills. Paid ticks are not included. On a phone it uses the system share sheet; otherwise it copies the link.
