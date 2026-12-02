@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,650&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=2">
+  <link rel="stylesheet" href="./styles.css?v=3">
   <style>html, body { background: #070b14; }</style>
 </head>
 <body>
@@ -34,6 +34,14 @@
         <div>
           <h1>Bills Checklist</h1>
           <p id="eyebrow">This month</p>
+        </div>
+      </div>
+      <div id="account" class="account">
+        <button type="button" id="sign-in-btn" class="btn ghost">Sign in</button>
+        <div id="signed-in" hidden>
+          <p id="account-email"></p>
+          <button type="button" id="sign-out-btn" class="text-btn">Sign out</button>
+          <button type="button" id="upload-local-btn" class="text-btn" hidden>Upload this device's bills instead</button>
         </div>
       </div>
     </header>
@@ -82,7 +90,7 @@
       </button>
       <button type="button" id="import-btn" class="btn ghost">Import bills</button>
     </div>
-    <p class="fine">Saved on this phone. Reset clears this month’s ticks.</p>
+    <p id="sync-note" class="fine">Saved on this phone. Reset clears this month’s ticks.</p>
 
     <nav id="filters" class="chips" aria-label="Filter bills"></nav>
     <main id="list"></main>
@@ -162,6 +170,33 @@
     </div>
   </div>
 
+  <div id="auth-sheet" hidden>
+    <div class="scrim" id="auth-scrim"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="sheet-title-row">
+        <h2 id="auth-title">Sign in</h2>
+        <button type="button" id="auth-close" class="icon-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <form id="auth-form" autocomplete="on" novalidate>
+        <p id="auth-note" class="fine">We'll email a 6-digit code. Type it here so this Home Screen app stays signed in.</p>
+        <label class="field">
+          <span>Email</span>
+          <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@email.com">
+        </label>
+        <button type="submit" class="btn primary" id="auth-send">Send code</button>
+        <label class="field" id="auth-code-field" hidden>
+          <span>6-digit code</span>
+          <input id="auth-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">
+        </label>
+        <button type="button" class="btn primary" id="auth-verify" hidden>Verify code</button>
+        <p id="auth-error" class="hint" hidden></p>
+      </form>
+    </div>
+  </div>
+
   <div id="modal" hidden>
     <div class="scrim" id="modal-scrim"></div>
     <div class="modal-card glass" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -178,6 +213,6 @@
 
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p class="noscript">Bills Checklist needs JavaScript. It still keeps your list only in this browser.</p></noscript>
-  <script src="./app.js?v=2"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

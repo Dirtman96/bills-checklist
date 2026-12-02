@@ -135,6 +135,33 @@ h1, h2, p { margin: 0; }
 
 .top { padding: 8px 2px 12px; }
 
+.account { margin-top: 12px; }
+
+#sign-in-btn { width: 100%; }
+
+#signed-in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+
+#account-email {
+  margin: 0;
+  color: var(--mint);
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+#signed-in .text-btn { margin: 0; padding: 8px 0; }
+
+#auth-code {
+  letter-spacing: 0.4em;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -692,6 +719,7 @@ h1 {
 
 #sheet,
 #import-sheet,
+#auth-sheet,
 #modal {
   position: fixed;
   inset: 0;
@@ -702,6 +730,7 @@ h1 {
 
 #sheet .scrim,
 #import-sheet .scrim,
+#auth-sheet .scrim,
 #modal .scrim {
   position: absolute;
   inset: 0;
@@ -709,13 +738,15 @@ h1 {
 }
 
 #sheet .scrim,
-#import-sheet .scrim {
+#import-sheet .scrim,
+#auth-sheet .scrim {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.25s ease;
 }
 #sheet.open .scrim,
-#import-sheet.open .scrim {
+#import-sheet.open .scrim,
+#auth-sheet.open .scrim {
   opacity: 1;
   pointer-events: auto;
 }
@@ -742,7 +773,12 @@ h1 {
 }
 
 #sheet.open .sheet,
-#import-sheet.open .sheet { transform: translate(-50%, 0); }
+#import-sheet.open .sheet,
+#auth-sheet.open .sheet { transform: translate(-50%, 0); }
+
+#sheet:not(.open) .sheet,
+#import-sheet:not(.open) .sheet,
+#auth-sheet:not(.open) .sheet { pointer-events: none; }
 
 .grabber {
   width: 42px;
@@ -791,7 +827,13 @@ h1 {
 }
 
 #bill-form .btn,
-#import-form .btn { width: 100%; }
+#import-form .btn,
+#auth-form .btn { width: 100%; }
+
+#auth-form .btn + .btn,
+#auth-form .field { margin-top: 8px; }
+
+#auth-form .fine { margin: 0 0 12px; }
 
 #save-btn {
   position: sticky;

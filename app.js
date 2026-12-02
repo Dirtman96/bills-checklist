@@ -8,11 +8,35 @@
  *   {bill, amount, due, payFrom, who, category}
  * Paid ticks are not part of the link.
  * Decoder accepts missing "=", "-" and "_", and standard "+" and "/".
+ *
+ * Household sync uses the public Supabase publishable key. The server
+ * decides who may join; this file does not keep an email allow-list.
  */
+var supabaseCreateClient = null;
+try {
+  var supabaseMod = await import('https://esm.sh/@supabase/supabase-js@2');
+  supabaseCreateClient = supabaseMod.createClient || (supabaseMod.default && supabaseMod.default.createClient) || null;
+} catch (err) {
+  supabaseCreateClient = null;
+}
+
 (function () {
   'use strict';
 
   var KEY = 'bills-checklist.v1';
+  var BACKUP_KEY = 'bills-checklist.device-backup';
+  var SUPABASE_URL = 'https://psaoonykuwbhoqiwotbx.supabase.co';
+  var SUPABASE_KEY = 'sb_publishable_CiMokkQiftrM-wuot_whWg_tNFKyLZm';
+  var supabase = null;
+  if (supabaseCreateClient) {
+    try {
+      supabase = supabaseCreateClient(SUPABASE_URL, SUPABASE_KEY, {
+        auth: { persistSession: true, detectSessionInUrl: true, autoRefreshToken: true }
+      });
+    } catch (err) {
+      supabase = null;
+    }
+  }
   var WHO = ['Brody', 'Catherine', 'Joint'];
   var CATEGORIES = [
     'Housing',
@@ -66,7 +90,18 @@
   var stillEl, totalEl, paidEl, barFill, ringValue, ringWrap, ringLabel, stillLabel;
   var eyebrow, shareBtn, resetBtn, deleteBtn, sheetTitle, demoFooter;
   var importText, importError, importGen = 0, importReturn = null;
+  var authSheet, authEmail, authCode, authCodeField, authSend, authVerify, authError, authNote;
+  var authGen = 0, authReturn = null, authEmailSent = '';
+  var signInBtn, signedInBox, accountEmail, signOutBtn, uploadLocalBtn, syncNote;
   var modalTitle, modalBody, modalLink, modalCancel, modalAlt, modalOk, modalActions, toastEl;
+  var householdId = null;
+  var userEmail = '';
+  var userId = null;
+  var deviceBackup = null;
+  var realtimeChannel = null;
+  var remoteMuted = 0;
+  var sessionToken = 0;
+  var joinDenied = false;
 
   function monthKey(date) {
     var d = date || new Date();
@@ -86,7 +121,16 @@
 
   function uid() {
     if (globalThis.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-    return 'b_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+    var bytes = new Uint8Array(16);
+    if (globalThis.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    var hex = '';
+    for (var i = 0; i < bytes.length; i++) {
+      var h = bytes[i].toString(16);
+      hex += h.length < 2 ? '0' + h : h;
+    }
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
   }
 
   function cleanText(value, max) {
@@ -284,7 +328,8 @@
       due: b.due,
       payFrom: b.payFrom,
       who: b.who,
-      category: b.category
+      category: b.category,
+      sort: typeof b.sort === 'number' ? b.sort : null
     };
   }
 
@@ -315,6 +360,7 @@
     try {
       var bill = normalizeImported(raw);
       if (raw && typeof raw.id === 'string' && raw.id.trim()) bill.id = raw.id.trim().slice(0, 80);
+      if (raw && raw.sort != null && Number.isFinite(Number(raw.sort))) bill.sort = Number(raw.sort);
       return bill;
     } catch (err) {
       return null;
@@ -365,10 +411,12 @@
     var modalOpen = modalEl && !modalEl.hidden;
     var sheetOpen = sheetEl && !sheetEl.hidden && sheetEl.classList.contains('open');
     var importOpen = importSheet && !importSheet.hidden && importSheet.classList.contains('open');
-    document.body.classList.toggle('lock', modalOpen || sheetOpen || importOpen);
-    if (appEl) appEl.inert = modalOpen || sheetOpen || importOpen;
+    var authOpen = authSheet && !authSheet.hidden && authSheet.classList.contains('open');
+    document.body.classList.toggle('lock', modalOpen || sheetOpen || importOpen || authOpen);
+    if (appEl) appEl.inert = modalOpen || sheetOpen || importOpen || authOpen;
     if (sheetEl) sheetEl.inert = Boolean(modalOpen);
     if (importSheet) importSheet.inert = Boolean(modalOpen);
+    if (authSheet) authSheet.inert = Boolean(modalOpen);
   }
 
   function ask(opts) {
@@ -693,6 +741,7 @@
     updateCounts();
     syncShare();
     renderList();
+    renderAccount();
   }
 
   function burst(target) {
@@ -726,6 +775,7 @@
     else list.delete(id);
     state.paid[key] = Array.from(list);
     save();
+    if (householdId) pushPaid(id, next);
     card.classList.toggle('is-paid', next);
     card.classList.remove('leaving');
     btn.setAttribute('aria-pressed', next ? 'true' : 'false');
@@ -798,6 +848,7 @@
     }
     var whoRadio = formEl.querySelector('input[name="who"]:checked');
     var wasEdit = Boolean(editingId);
+    var previous = wasEdit ? state.bills.find(function (b) { return b.id === editingId; }) : null;
     var data = {
       id: editingId || uid(),
       bill: name,
@@ -805,7 +856,8 @@
       due: cleanText(formEl.due.value, 60),
       payFrom: cleanText(formEl.payFrom.value, 60),
       who: matchWho(whoRadio ? whoRadio.value : ''),
-      category: matchCategory(formEl.category.value)
+      category: matchCategory(formEl.category.value),
+      sort: previous && typeof previous.sort === 'number' ? previous.sort : nextSort()
     };
     if (wasEdit) {
       var index = state.bills.findIndex(function (b) { return b.id === data.id; });
@@ -814,6 +866,10 @@
       state.bills.push(data);
     }
     save();
+    if (householdId) {
+      if (wasEdit) pushUpdate(data);
+      else pushInsert([data]);
+    }
     filter = 'all';
     setFilter('all');
     closeSheet();
@@ -830,7 +886,9 @@
     if (!bill) return;
     ask({
       title: 'Delete bill?',
-      message: 'Delete "' + bill.bill + '"? This removes it from this device.',
+      message: householdId
+        ? 'Delete "' + bill.bill + '"? This removes it for the household.'
+        : 'Delete "' + bill.bill + '"? This removes it from this device.',
       confirmText: 'Delete',
       danger: true
     }).then(function (ok) {
@@ -838,6 +896,7 @@
       var id = bill.id;
       state.bills = state.bills.filter(function (b) { return b.id !== id; });
       save();
+      if (householdId) pushDelete(id);
       closeSheet();
       renderAll();
       toast('Bill deleted');
@@ -848,7 +907,9 @@
     var label = monthLabel();
     ask({
       title: 'Reset ' + label + '?',
-      message: 'This clears every paid tick for ' + label + '. Your bills stay on this device.',
+      message: householdId
+        ? 'This clears every paid tick for ' + label + ' on the shared household list. The bills stay.'
+        : 'This clears every paid tick for ' + label + '. Your bills stay on this device.',
       confirmText: 'Reset for new month',
       danger: true
     }).then(function (ok) {
@@ -856,6 +917,7 @@
       state.paid[monthKey()] = [];
       save();
       renderAll();
+      if (householdId) pushResetPaid();
       toast('Cleared paid ticks for ' + label);
     });
   }
@@ -863,18 +925,22 @@
   function loadDemo() {
     var run = function () {
       state.bills = DEMO.map(function (item) { return normalizeImported(item); });
+      state.paid[monthKey()] = [];
       save();
       setFilter('all');
       renderAll();
       toast('Loaded example bills');
+      if (householdId) pushReplace(state.bills);
     };
-    if (!state.bills.length) {
+    if (!state.bills.length && !householdId) {
       run();
       return;
     }
     ask({
       title: 'Load example bills?',
-      message: 'This replaces the list on this device with 5 fake bills.',
+      message: householdId
+        ? 'This replaces the shared household list with 5 fake bills.'
+        : 'This replaces the list on this device with 5 fake bills.',
       confirmText: 'Load examples'
     }).then(function (ok) {
       if (ok) run();
@@ -998,26 +1064,30 @@
 
   function replaceBills(bills) {
     state.bills = bills;
+    state.paid[monthKey()] = [];
     save();
     setFilter('all');
     renderAll();
     toast('Loaded ' + billsWord(bills.length));
+    if (householdId) pushReplace(state.bills);
   }
 
   function mergeBills(bills) {
     var seen = new Set(state.bills.map(billKey));
-    var added = 0;
+    var added = [];
     bills.forEach(function (bill) {
       var key = billKey(bill);
       if (seen.has(key)) return;
       seen.add(key);
+      if (typeof bill.sort !== 'number') bill.sort = nextSort();
       state.bills.push(bill);
-      added += 1;
+      added.push(bill);
     });
     save();
     setFilter('all');
     renderAll();
-    toast(added ? 'Added ' + billsWord(added) : 'Those bills are already on this device.');
+    toast(added.length ? 'Added ' + billsWord(added.length) : 'Those bills are already on this device.');
+    if (householdId && added.length) pushInsert(added);
   }
 
   function submitImport(event) {
@@ -1160,6 +1230,11 @@
       if (importSheet && !importSheet.hidden) {
         event.preventDefault();
         closeImport();
+        return;
+      }
+      if (authSheet && !authSheet.hidden) {
+        event.preventDefault();
+        closeAuth();
       }
       return;
     }
@@ -1168,6 +1243,7 @@
     if (!modalEl.hidden) root = modalEl.querySelector('.modal-card');
     else if (!sheetEl.hidden) root = sheetEl.querySelector('.sheet');
     else if (importSheet && !importSheet.hidden) root = importSheet.querySelector('.sheet');
+    else if (authSheet && !authSheet.hidden) root = authSheet.querySelector('.sheet');
     if (!root) return;
     var nodes = visibleFields(root);
     if (!nodes.length) return;
@@ -1184,7 +1260,8 @@
 
   function onStorage(event) {
     if (event.key !== KEY) return;
-    if ((sheetEl && !sheetEl.hidden) || (importSheet && !importSheet.hidden) || (modalEl && !modalEl.hidden)) return;
+    if (householdId) return;
+    if ((sheetEl && !sheetEl.hidden) || (importSheet && !importSheet.hidden) || (authSheet && !authSheet.hidden) || (modalEl && !modalEl.hidden)) return;
     state = loadState();
     renderAll();
   }
@@ -1227,6 +1304,15 @@
     document.getElementById('import-scrim').addEventListener('click', closeImport);
     document.getElementById('import-form').addEventListener('submit', submitImport);
     importText.addEventListener('input', clearImportError);
+    signInBtn.addEventListener('click', openAuth);
+    signOutBtn.addEventListener('click', signOut);
+    uploadLocalBtn.addEventListener('click', uploadDeviceInstead);
+    document.getElementById('auth-close').addEventListener('click', closeAuth);
+    document.getElementById('auth-scrim').addEventListener('click', closeAuth);
+    document.getElementById('auth-form').addEventListener('submit', sendCode);
+    authVerify.addEventListener('click', verifyCode);
+    authEmail.addEventListener('input', clearAuthError);
+    authCode.addEventListener('input', clearAuthError);
     demoFooter.addEventListener('click', loadDemo);
     document.getElementById('sheet-close').addEventListener('click', closeSheet);
     document.getElementById('sheet-scrim').addEventListener('click', closeSheet);
@@ -1264,6 +1350,20 @@
     importSheet = document.getElementById('import-sheet');
     importText = document.getElementById('import-text');
     importError = document.getElementById('import-error');
+    authSheet = document.getElementById('auth-sheet');
+    authEmail = document.getElementById('auth-email');
+    authCode = document.getElementById('auth-code');
+    authCodeField = document.getElementById('auth-code-field');
+    authSend = document.getElementById('auth-send');
+    authVerify = document.getElementById('auth-verify');
+    authError = document.getElementById('auth-error');
+    authNote = document.getElementById('auth-note');
+    signInBtn = document.getElementById('sign-in-btn');
+    signedInBox = document.getElementById('signed-in');
+    accountEmail = document.getElementById('account-email');
+    signOutBtn = document.getElementById('sign-out-btn');
+    uploadLocalBtn = document.getElementById('upload-local-btn');
+    syncNote = document.getElementById('sync-note');
     modalEl = document.getElementById('modal');
     stillEl = document.getElementById('still');
     totalEl = document.getElementById('total');
@@ -1289,14 +1389,479 @@
     toastEl = document.getElementById('toast');
   }
 
+  function nextSort() {
+    var max = -1;
+    state.bills.forEach(function (bill) {
+      if (typeof bill.sort === 'number' && bill.sort > max) max = bill.sort;
+    });
+    return max + 1;
+  }
+
+  function toCloud(bill, sort, paid) {
+    return {
+      id: bill.id,
+      household_id: householdId,
+      bill: bill.bill,
+      amount: bill.amount,
+      due: bill.due || '',
+      pay_from: bill.payFrom || '',
+      who: bill.who || '',
+      category: bill.category || 'Other',
+      paid: Boolean(paid),
+      sort: sort,
+      updated_by: userId
+    };
+  }
+
+  function fromCloud(row) {
+    var bill = {
+      id: row.id,
+      bill: cleanText(row.bill, 80),
+      amount: roundMoney(Number(row.amount) || 0),
+      due: cleanText(row.due, 60),
+      payFrom: cleanText(row.pay_from, 60),
+      who: matchWho(row.who),
+      category: matchCategory(row.category),
+      sort: row.sort == null || !Number.isFinite(Number(row.sort)) ? null : Number(row.sort)
+    };
+    return bill;
+  }
+
+  function applyCloudRows(rows) {
+    var bills = (rows || []).map(fromCloud);
+    var paidIds = (rows || []).filter(function (row) { return row.paid; }).map(function (row) { return row.id; });
+    state.bills = bills;
+    state.paid[monthKey()] = paidIds;
+    save();
+    renderAll();
+  }
+
+  function contentSig(bills, paidIds) {
+    var paid = new Set(paidIds || []);
+    return (bills || []).map(function (bill) {
+      return [
+        bill.bill, bill.amount, bill.due || '', bill.payFrom || '', bill.who || '', bill.category || '',
+        paid.has(bill.id) ? '1' : '0'
+      ].join('\u0001');
+    }).sort().join('\n');
+  }
+
+  function loadBackup() {
+    try {
+      var raw = sessionStorage.getItem(BACKUP_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      deviceBackup = parsed && Array.isArray(parsed.bills) ? parsed : null;
+    } catch (err) {
+      deviceBackup = null;
+    }
+  }
+
+  function rememberBackup(bills, paidIds) {
+    deviceBackup = {
+      bills: bills.map(function (bill) { return persistShape(bill); }),
+      paidIds: (paidIds || []).slice()
+    };
+    try { sessionStorage.setItem(BACKUP_KEY, JSON.stringify(deviceBackup)); } catch (err) { /* ignore */ }
+  }
+
+  function clearBackup() {
+    deviceBackup = null;
+    try { sessionStorage.removeItem(BACKUP_KEY); } catch (err) { /* ignore */ }
+  }
+
+  function renderAccount() {
+    if (!signInBtn || !signedInBox) return;
+    var on = Boolean(householdId);
+    signInBtn.hidden = on || !supabase;
+    signedInBox.hidden = !on;
+    if (accountEmail) accountEmail.textContent = on ? userEmail : '';
+    if (uploadLocalBtn) uploadLocalBtn.hidden = !(on && deviceBackup && deviceBackup.bills && deviceBackup.bills.length);
+    if (syncNote) {
+      syncNote.textContent = on
+        ? 'Synced for ' + (userEmail || 'this household') + '. Paid ticks are shared.'
+        : 'Saved on this phone. Reset clears this month’s ticks.';
+    }
+    if (!supabase && signInBtn) signInBtn.hidden = true;
+  }
+
+  function reportCloudError(fallback) {
+    toast(fallback || 'Could not sync that change.');
+    refreshFromCloud();
+  }
+
+  function refreshFromCloud() {
+    if (!supabase || !householdId) return Promise.resolve();
+    return supabase.from('bills').select('*').order('sort', { ascending: true, nullsFirst: false }).then(function (res) {
+      if (res.error || remoteMuted) return;
+      applyCloudRows(res.data || []);
+    });
+  }
+
+  function pushUpdate(bill) {
+    if (!supabase || !householdId) return;
+    var sort = typeof bill.sort === 'number' ? bill.sort : nextSort();
+    bill.sort = sort;
+    supabase.from('bills').update({
+      household_id: householdId,
+      bill: bill.bill,
+      amount: bill.amount,
+      due: bill.due || '',
+      pay_from: bill.payFrom || '',
+      who: bill.who || '',
+      category: bill.category || 'Other',
+      paid: isPaid(bill.id),
+      sort: sort,
+      updated_by: userId
+    }).eq('id', bill.id).eq('household_id', householdId).then(function (res) {
+      if (res.error) reportCloudError('Could not sync that change.');
+    }, function () { reportCloudError('Could not sync that change.'); });
+  }
+
+  function pushInsert(bills) {
+    if (!supabase || !householdId || !bills.length) return;
+    var rows = bills.map(function (bill) {
+      if (typeof bill.sort !== 'number') bill.sort = nextSort();
+      return toCloud(bill, bill.sort, isPaid(bill.id));
+    });
+    supabase.from('bills').insert(rows).then(function (res) {
+      if (res.error) reportCloudError('Could not sync the new bills.');
+    }, function () { reportCloudError('Could not sync the new bills.'); });
+  }
+
+  function pushPaid(id, paid) {
+    if (!supabase || !householdId) return;
+    supabase.from('bills').update({
+      paid: paid,
+      household_id: householdId,
+      updated_by: userId
+    }).eq('id', id).eq('household_id', householdId).then(function (res) {
+      if (res.error) reportCloudError('Could not sync that change.');
+    }, function () { reportCloudError('Could not sync that change.'); });
+  }
+
+  function pushDelete(id) {
+    if (!supabase || !householdId) return;
+    supabase.from('bills').delete().eq('id', id).eq('household_id', householdId).then(function (res) {
+      if (res.error) reportCloudError('Could not sync that change.');
+    }, function () { reportCloudError('Could not sync that change.'); });
+  }
+
+  function pushResetPaid() {
+    if (!supabase || !householdId) return;
+    supabase.from('bills').update({
+      paid: false,
+      household_id: householdId,
+      updated_by: userId
+    }).eq('household_id', householdId).then(function (res) {
+      if (res.error) reportCloudError('Could not sync the reset.');
+    }, function () { reportCloudError('Could not sync the reset.'); });
+  }
+
+  function pushReplace(bills) {
+    if (!supabase || !householdId) return Promise.resolve();
+    remoteMuted += 1;
+    var rows = bills.map(function (bill, index) {
+      var sort = typeof bill.sort === 'number' ? bill.sort : index;
+      bill.sort = sort;
+      return toCloud(bill, sort, isPaid(bill.id));
+    });
+    return supabase.from('bills').delete().eq('household_id', householdId).then(function (del) {
+      if (del.error) throw del.error;
+      if (!rows.length) return { error: null };
+      return supabase.from('bills').insert(rows);
+    }).then(function (ins) {
+      remoteMuted = Math.max(0, remoteMuted - 1);
+      if (ins && ins.error) throw ins.error;
+    }).catch(function () {
+      remoteMuted = Math.max(0, remoteMuted - 1);
+      reportCloudError('Could not sync the list.');
+    });
+  }
+
+  function onRemote(payload) {
+    if (remoteMuted || !payload) return;
+    var event = payload.eventType || payload.event;
+    if (event === 'DELETE') {
+      var oldId = payload.old && payload.old.id;
+      if (!oldId) return;
+      state.bills = state.bills.filter(function (bill) { return bill.id !== oldId; });
+      var key = monthKey();
+      state.paid[key] = (state.paid[key] || []).filter(function (id) { return id !== oldId; });
+      save();
+      renderAll();
+      return;
+    }
+    var row = payload.new;
+    if (!row || !row.id) return;
+    if (row.household_id && householdId && row.household_id !== householdId) return;
+    var bill = fromCloud(row);
+    var index = state.bills.findIndex(function (item) { return item.id === bill.id; });
+    if (index >= 0) state.bills[index] = bill;
+    else state.bills.push(bill);
+    var paidKey = monthKey();
+    var paid = new Set(state.paid[paidKey] || []);
+    if (row.paid) paid.add(bill.id);
+    else paid.delete(bill.id);
+    state.paid[paidKey] = Array.from(paid);
+    save();
+    renderAll();
+  }
+
+  function subscribe(session) {
+    if (!supabase) return;
+    if (realtimeChannel) {
+      supabase.removeChannel(realtimeChannel);
+      realtimeChannel = null;
+    }
+    if (session && session.access_token && supabase.realtime && supabase.realtime.setAuth) {
+      supabase.realtime.setAuth(session.access_token);
+    }
+    realtimeChannel = supabase.channel('household-bills')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bills' }, onRemote)
+      .subscribe();
+  }
+
+  function unsubscribe() {
+    if (supabase && realtimeChannel) supabase.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+
+  function clearSignedIn() {
+    householdId = null;
+    userEmail = '';
+    userId = null;
+    unsubscribe();
+    renderAccount();
+  }
+
+  function reconcile(snapshot, paidIds) {
+    return supabase.from('bills').select('*').order('sort', { ascending: true, nullsFirst: false }).then(function (res) {
+      if (res.error) throw res.error;
+      var cloud = res.data || [];
+      if (!cloud.length && snapshot.length) {
+        clearBackup();
+        state.bills = snapshot.map(function (bill, index) {
+          var copy = persistShape(bill);
+          if (typeof copy.sort !== 'number') copy.sort = index;
+          return copy;
+        });
+        state.paid[monthKey()] = (paidIds || []).filter(function (id) {
+          return state.bills.some(function (bill) { return bill.id === id; });
+        });
+        save();
+        renderAll();
+        return pushReplace(state.bills).then(function () {
+          toast('Uploaded this phone’s bills.');
+        });
+      }
+      applyCloudRows(cloud);
+      var cloudSig = contentSig(state.bills, state.paid[monthKey()]);
+      var localSig = contentSig(snapshot, paidIds);
+      if (cloud.length && snapshot.length && cloudSig !== localSig) rememberBackup(snapshot, paidIds);
+      else clearBackup();
+      renderAccount();
+      return null;
+    });
+  }
+
+  function joinAndSync(session, token) {
+    userEmail = (session.user && session.user.email) || '';
+    userId = session.user && session.user.id;
+    return supabase.rpc('join_household').then(function (res) {
+      if (token !== sessionToken) return;
+      if (res.error || !res.data) {
+        joinDenied = true;
+        clearSignedIn();
+        openAuth();
+        showAuthError('Only invited household members can sync.');
+        supabase.auth.signOut();
+        return;
+      }
+      joinDenied = false;
+      householdId = typeof res.data === 'string' ? res.data : String(res.data);
+      var snapshot = state.bills.map(persistShape);
+      var paidIds = (state.paid[monthKey()] || []).slice();
+      clearAuthError();
+      if (authSheet && !authSheet.hidden) closeAuth();
+      renderAccount();
+      return reconcile(snapshot, paidIds).then(function () {
+        if (token !== sessionToken || !householdId) return;
+        subscribe(session);
+        renderAccount();
+      });
+    }).catch(function () {
+      if (token !== sessionToken) return;
+      toast('Could not reach the household.');
+    });
+  }
+
+  function handleSession(session) {
+    var token = ++sessionToken;
+    if (!session) {
+      clearSignedIn();
+      if (!joinDenied) clearAuthError();
+      return;
+    }
+    joinAndSync(session, token);
+  }
+
+  function showAuthError(message) {
+    if (!authError) return;
+    authError.hidden = false;
+    authError.textContent = message;
+  }
+
+  function clearAuthError() {
+    if (!authError) return;
+    authError.hidden = true;
+    authError.textContent = '';
+  }
+
+  function openAuth() {
+    if (!supabase) {
+      toast('Sync is unavailable right now. Your list stays on this phone.');
+      return;
+    }
+    if (sheetEl && !sheetEl.hidden) closeSheet();
+    if (importSheet && !importSheet.hidden) closeImport();
+    authGen += 1;
+    authReturn = document.activeElement;
+    authSheet.hidden = false;
+    authSheet.classList.remove('open');
+    syncLock();
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        authSheet.classList.add('open');
+        syncLock();
+        if (authEmail) authEmail.focus();
+      });
+    });
+  }
+
+  function closeAuth() {
+    if (!authSheet) return;
+    var gen = ++authGen;
+    var back = authReturn;
+    authSheet.classList.remove('open');
+    syncLock();
+    setTimeout(function () {
+      if (gen !== authGen) return;
+      authSheet.hidden = true;
+      syncLock();
+      if (back && back.isConnected && typeof back.focus === 'function') {
+        try { back.focus(); } catch (err) { /* ignore */ }
+      }
+    }, reduceMotion() ? 0 : 280);
+  }
+
+  function sendCode(event) {
+    event.preventDefault();
+    if (!supabase) return;
+    if (!authCodeField.hidden && authCode.value.replace(/\D/g, '').length === 6) {
+      verifyCode();
+      return;
+    }
+    clearAuthError();
+    var email = authEmail.value.trim();
+    if (!email || email.indexOf('@') < 1) {
+      showAuthError('Enter the email you were invited with.');
+      return;
+    }
+    authSend.disabled = true;
+    supabase.auth.signInWithOtp({
+      email: email,
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: 'https://dirtman96.github.io/bills-checklist/'
+      }
+    }).then(function (res) {
+      authSend.disabled = false;
+      if (res.error) {
+        showAuthError(res.error.message || 'Could not send the code.');
+        return;
+      }
+      authEmailSent = email;
+      authCodeField.hidden = false;
+      authVerify.hidden = false;
+      if (authNote) authNote.textContent = 'Enter the 6-digit code sent to ' + email + '. Type it here — the email link opens Safari, which does not share this app.';
+      authCode.focus();
+    }, function () {
+      authSend.disabled = false;
+      showAuthError('Could not send the code.');
+    });
+  }
+
+  function verifyCode() {
+    if (!supabase) return;
+    clearAuthError();
+    var email = (authEmailSent || authEmail.value).trim();
+    var token = authCode.value.replace(/\D/g, '');
+    if (!/^\d{6}$/.test(token)) {
+      showAuthError('Enter the 6-digit code from the email.');
+      return;
+    }
+    authVerify.disabled = true;
+    supabase.auth.verifyOtp({ email: email, token: token, type: 'email' }).then(function (res) {
+      authVerify.disabled = false;
+      if (res.error) showAuthError(res.error.message || 'That code did not work. Request a new one.');
+    }, function () {
+      authVerify.disabled = false;
+      showAuthError('That code did not work. Request a new one.');
+    });
+  }
+
+  function signOut() {
+    joinDenied = false;
+    clearBackup();
+    if (!supabase) {
+      clearSignedIn();
+      return;
+    }
+    supabase.auth.signOut().then(function () {
+      clearSignedIn();
+      toast('Signed out. This phone keeps the current list.');
+    });
+  }
+
+  function uploadDeviceInstead() {
+    if (!deviceBackup || !householdId) return;
+    ask({
+      title: 'Upload this device’s bills?',
+      message: 'This replaces the household list with the bills that were on this phone before sign-in.',
+      confirmText: 'Upload',
+      danger: true
+    }).then(function (ok) {
+      if (!ok || !deviceBackup) return;
+      state.bills = deviceBackup.bills.map(function (bill) { return persistShape(bill); });
+      state.paid[monthKey()] = (deviceBackup.paidIds || []).slice();
+      save();
+      renderAll();
+      var pendingUpload = deviceBackup;
+      clearBackup();
+      renderAccount();
+      pushReplace(state.bills);
+      toast('Uploaded ' + billsWord(pendingUpload.bills.length) + ' from this phone.');
+    });
+  }
+
+  function startAuth() {
+    if (!supabase) return;
+    loadBackup();
+    supabase.auth.onAuthStateChange(function (_event, session) {
+      setTimeout(function () { handleSession(session); }, 0);
+    });
+  }
+
   function init() {
     cacheDom();
     state = loadState();
+    loadBackup();
     buildFormOptions();
     bind();
     renderChips();
     renderAll();
     consumeImport();
+    startAuth();
   }
 
   window.BillsChecklist = {
