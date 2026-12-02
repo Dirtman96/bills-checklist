@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Example bills</title>
+  <style>
+    html, body { margin: 0; background: #070b14; color: #f5f7fb; font: 16px/1.4 sans-serif; }
+    main { padding: 24px; }
+    a { color: #9cf6e8; }
+  </style>
+</head>
+<body>
+  <main>
+    <p>Loading example bills…</p>
+    <noscript><p><a href="index.html">Open Bills Checklist</a></p></noscript>
+  </main>
+  <script src="app.js"></script>
+  <script>
+    var api = window.BillsChecklist;
+    if (!api) {
+      document.querySelector('main').textContent = 'Could not prepare the example list.';
+    } else {
+      location.replace('index.html#import=' + api.encodeBills(api.demoBills));
+    }
+  </script>
+</body>
+</html>

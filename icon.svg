@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Bills Checklist">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="0" x2="116" y2="128" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9cf6e8"/>
+      <stop offset="0.45" stop-color="#6d78ff"/>
+      <stop offset="1" stop-color="#e06bff"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <circle cx="64" cy="64" r="30" fill="none" stroke="#101426" stroke-width="8"/>
+  <path d="M46 66.5 58 78.5 84 50" fill="none" stroke="#101426" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,1150 @@
+/**
+ * Bills Checklist
+ * Bills and monthly paid ticks stay in localStorage (bills-checklist.v1).
+ *
+ * Share / import fragment:
+ *   #import=<base64url of UTF-8 JSON>
+ * JSON is an array of
+ *   {bill, amount, due, payFrom, who, category}
+ * Paid ticks are not part of the link.
+ * Decoder accepts missing "=", "-" and "_", and standard "+" and "/".
+ */
+(function () {
+  'use strict';
+
+  var KEY = 'bills-checklist.v1';
+  var WHO = ['Brody', 'Catherine', 'Joint'];
+  var CATEGORIES = [
+    'Housing',
+    'Utilities',
+    'Insurance',
+    'Vehicle',
+    'Debt',
+    'Subscriptions',
+    'Kids',
+    'Pets',
+    'Other'
+  ];
+  var MONTHS = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+  var RING_C = 2 * Math.PI * 28;
+  var DEMO = [
+    { bill: 'Example Rent', amount: 1500, due: '1st', payFrom: 'Example joint', who: 'Joint', category: 'Housing' },
+    { bill: 'Example Hydro', amount: 142.37, due: '~16th', payFrom: 'Example chequing', who: 'Brody', category: 'Utilities' },
+    { bill: 'Example Car Insurance', amount: 189.5, due: 'Biweekly Tue', payFrom: 'Example card', who: 'Catherine', category: 'Insurance' },
+    { bill: 'Example Streaming', amount: 16.99, due: '8th', payFrom: 'Example joint', who: 'Joint', category: 'Subscriptions' },
+    { bill: 'Example Pet Food', amount: 64, due: '22nd', payFrom: 'Example chequing', who: 'Brody', category: 'Pets' }
+  ];
+  var CHIPS = [
+    { id: 'all', label: 'All' },
+    { id: 'Brody', label: 'Brody' },
+    { id: 'Catherine', label: 'Catherine' },
+    { id: 'Joint', label: 'Joint' },
+    { id: 'unpaid', label: 'Unpaid' }
+  ];
+  var EMPTY_ART = '<svg viewBox="0 0 160 112" width="160" height="112" aria-hidden="true">' +
+    '<rect x="28" y="16" width="104" height="80" rx="18" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.22)"/>' +
+    '<circle cx="52" cy="46" r="8" fill="none" stroke="#7ef0d8" stroke-width="2"/>' +
+    '<path d="M48.4 46.2 51 48.8 56.2 43.2" fill="none" stroke="#7ef0d8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<rect x="68" y="42" width="46" height="6" rx="3" fill="rgba(255,255,255,0.38)"/>' +
+    '<circle cx="52" cy="70" r="8" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="2"/>' +
+    '<rect x="68" y="66" width="34" height="6" rx="3" fill="rgba(255,255,255,0.18)"/>' +
+    '</svg>';
+
+  var state = { bills: [], paid: {} };
+  var filter = 'all';
+  var editingId = null;
+  var importBusy = false;
+  var pending = null;
+  var sheetGen = 0;
+  var sheetReturn = null;
+  var toastTimer = 0;
+
+  var appEl, listEl, filtersEl, formEl, sheetEl, modalEl;
+  var stillEl, totalEl, paidEl, barFill, ringValue, ringWrap, ringLabel, stillLabel;
+  var eyebrow, shareBtn, resetBtn, deleteBtn, sheetTitle, demoFooter;
+  var modalTitle, modalBody, modalLink, modalCancel, modalOk, modalActions, toastEl;
+
+  function monthKey(date) {
+    var d = date || new Date();
+    var m = String(d.getMonth() + 1);
+    if (m.length < 2) m = '0' + m;
+    return d.getFullYear() + '-' + m;
+  }
+
+  function monthLabel(date) {
+    var d = date || new Date();
+    return MONTHS[d.getMonth()] + ' ' + d.getFullYear();
+  }
+
+  function reduceMotion() {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function uid() {
+    if (globalThis.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    return 'b_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function cleanText(value, max) {
+    if (value == null || typeof value === 'object') return '';
+    return String(value).trim().slice(0, max);
+  }
+
+  function roundMoney(n) {
+    var sign = n < 0 ? -1 : 1;
+    return Math.round((Math.abs(n) + Number.EPSILON) * 100) / 100 * sign;
+  }
+
+  function cleanAmount(value) {
+    if (typeof value === 'boolean' || value == null || value === '') return null;
+    if (typeof value === 'string') value = value.replace(/[$,\s]/g, '');
+    var n = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(n) || n < 0 || n > 9999999.99) return null;
+    return roundMoney(n);
+  }
+
+  function formatCAD(value) {
+    var n = Number(value);
+    if (!Number.isFinite(n)) n = 0;
+    var sign = n < 0 ? '-' : '';
+    var cents = Math.round((Math.abs(n) + Number.EPSILON) * 100);
+    var dollars = Math.floor(cents / 100);
+    var rem = String(cents % 100);
+    if (rem.length < 2) rem = '0' + rem;
+    var body = String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return sign + '$' + body + '.' + rem;
+  }
+
+  function matchWho(value) {
+    var raw = cleanText(value, 40).toLowerCase();
+    if (!raw || raw === 'any' || raw === 'unset' || raw === 'blank') return '';
+    for (var i = 0; i < WHO.length; i++) {
+      if (WHO[i].toLowerCase() === raw) return WHO[i];
+    }
+    return '';
+  }
+
+  function matchCategory(value) {
+    var raw = cleanText(value, 40).toLowerCase();
+    for (var i = 0; i < CATEGORIES.length; i++) {
+      if (CATEGORIES[i].toLowerCase() === raw) return CATEGORIES[i];
+    }
+    return 'Other';
+  }
+
+  function normalizeImported(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('Each entry needs to be a bill.');
+    }
+    var bill = cleanText(raw.bill, 80);
+    if (!bill) throw new Error('Every bill needs a name.');
+    var amount = cleanAmount(raw.amount);
+    if (amount == null) throw new Error('"' + bill + '" needs a dollar amount.');
+    return {
+      id: uid(),
+      bill: bill,
+      amount: amount,
+      due: cleanText(raw.due, 60),
+      payFrom: cleanText(raw.payFrom, 60),
+      who: matchWho(raw.who),
+      category: matchCategory(raw.category)
+    };
+  }
+
+  function toBase64Url(text) {
+    var bytes = new TextEncoder().encode(text);
+    var binary = '';
+    for (var i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+
+  function fromBase64Url(token) {
+    if (typeof token !== 'string') throw new Error('That import link could not be read.');
+    var s = token.trim().replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+    s = s.replace(/=+$/g, '');
+    if (!s || /[^A-Za-z0-9+/]/.test(s)) throw new Error('That import link could not be read.');
+    if (s.length % 4 === 1) throw new Error('That import link could not be read.');
+    var pad = (4 - (s.length % 4)) % 4;
+    while (pad) { s += '='; pad -= 1; }
+    var binary;
+    try { binary = atob(s); }
+    catch (err) { throw new Error('That import link could not be read.'); }
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i) & 255;
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (err2) {
+      throw new Error('That import link could not be read.');
+    }
+  }
+
+  function encodeBills(bills) {
+    if (!Array.isArray(bills)) throw new Error('Bills must be a list.');
+    var payload = bills.map(function (b) {
+      return {
+        bill: b.bill,
+        amount: b.amount,
+        due: b.due,
+        payFrom: b.payFrom,
+        who: b.who,
+        category: b.category
+      };
+    });
+    return toBase64Url(JSON.stringify(payload));
+  }
+
+  function decodeBills(token) {
+    var text;
+    try { text = fromBase64Url(token); }
+    catch (err) { throw new Error(err.message || 'That import link could not be read.'); }
+    var data;
+    try { data = JSON.parse(text); }
+    catch (err2) { throw new Error('That import link did not contain a bill list.'); }
+    if (!Array.isArray(data)) throw new Error('That import link did not contain a bill list.');
+    if (data.length > 200) throw new Error('That list is too long to load here.');
+    return data.map(function (item) { return normalizeImported(item); });
+  }
+
+  function buildShareUrl(bills, base) {
+    var token = encodeBills(bills);
+    var root = base == null
+      ? (location.origin + location.pathname + location.search)
+      : String(base);
+    return root + '#import=' + token;
+  }
+
+  function dueDay(due) {
+    var match = String(due || '').match(/(\d{1,2})/);
+    if (!match) return null;
+    var n = Number(match[1]);
+    if (n < 1 || n > 31) return null;
+    return n;
+  }
+
+  function isPaid(id) {
+    var list = state.paid[monthKey()] || [];
+    return list.indexOf(id) !== -1;
+  }
+
+  function countFor(id) {
+    if (id === 'all') return state.bills.length;
+    if (id === 'unpaid') {
+      return state.bills.filter(function (b) { return !isPaid(b.id); }).length;
+    }
+    return state.bills.filter(function (b) { return b.who === id; }).length;
+  }
+
+  function visibleBills() {
+    return state.bills.filter(function (b) {
+      if (filter === 'unpaid') return !isPaid(b.id);
+      if (filter === 'all') return true;
+      return b.who === filter;
+    });
+  }
+
+  function groupBills(bills) {
+    var groups = new Map();
+    bills.forEach(function (b) {
+      var day = dueDay(b.due);
+      var key = day == null ? 'none' : String(day);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(b);
+    });
+    var keys = Array.from(groups.keys()).sort(function (a, b) {
+      if (a === 'none') return 1;
+      if (b === 'none') return -1;
+      return Number(a) - Number(b);
+    });
+    return keys.map(function (key) {
+      var items = groups.get(key).slice().sort(function (a, b) {
+        return a.bill.localeCompare(b.bill, 'en', { sensitivity: 'base' });
+      });
+      var labels = [];
+      items.forEach(function (item) {
+        var label = item.due.trim();
+        if (labels.indexOf(label) === -1) labels.push(label);
+      });
+      var heading;
+      if (key === 'none') heading = 'No set day';
+      else if (labels.length === 1 && labels[0]) heading = 'Due ' + labels[0];
+      else heading = 'Day ' + key;
+      return { key: key, label: heading, items: items };
+    });
+  }
+
+  function persistShape(b) {
+    return {
+      id: b.id,
+      bill: b.bill,
+      amount: b.amount,
+      due: b.due,
+      payFrom: b.payFrom,
+      who: b.who,
+      category: b.category
+    };
+  }
+
+  function prunePaid() {
+    var ids = new Set(state.bills.map(function (b) { return b.id; }));
+    Object.keys(state.paid).forEach(function (key) {
+      if (!Array.isArray(state.paid[key])) {
+        delete state.paid[key];
+        return;
+      }
+      state.paid[key] = state.paid[key].filter(function (id) { return ids.has(id); });
+    });
+  }
+
+  function save() {
+    prunePaid();
+    try {
+      localStorage.setItem(KEY, JSON.stringify({
+        bills: state.bills.map(persistShape),
+        paid: state.paid
+      }));
+    } catch (err) {
+      toast('Could not save on this device.');
+    }
+  }
+
+  function sanitizeStored(raw) {
+    try {
+      var bill = normalizeImported(raw);
+      if (raw && typeof raw.id === 'string' && raw.id.trim()) bill.id = raw.id.trim().slice(0, 80);
+      return bill;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function loadState() {
+    var empty = { bills: [], paid: {} };
+    try {
+      var raw = localStorage.getItem(KEY);
+      if (!raw) return empty;
+      var data = JSON.parse(raw);
+      var bills = [];
+      var seen = new Set();
+      if (data && Array.isArray(data.bills)) {
+        data.bills.forEach(function (item) {
+          var bill = sanitizeStored(item);
+          if (!bill || seen.has(bill.id)) return;
+          seen.add(bill.id);
+          bills.push(bill);
+        });
+      }
+      var paid = {};
+      if (data && data.paid && typeof data.paid === 'object') {
+        Object.keys(data.paid).forEach(function (key) {
+          if (!/^\d{4}-\d{2}$/.test(key) || !Array.isArray(data.paid[key])) return;
+          paid[key] = data.paid[key].filter(function (id) { return typeof id === 'string'; });
+        });
+      }
+      return { bills: bills, paid: paid };
+    } catch (err) {
+      return empty;
+    }
+  }
+
+  function toast(message) {
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.classList.remove('show');
+      toastEl.textContent = '';
+    }, 2600);
+  }
+
+  function syncLock() {
+    var modalOpen = modalEl && !modalEl.hidden;
+    var sheetOpen = sheetEl && !sheetEl.hidden && sheetEl.classList.contains('open');
+    document.body.classList.toggle('lock', modalOpen || sheetOpen);
+    if (appEl) appEl.inert = modalOpen || sheetOpen;
+    if (sheetEl) sheetEl.inert = Boolean(modalOpen);
+  }
+
+  function ask(opts) {
+    return new Promise(function (resolve) {
+      pending = { resolve: resolve, back: document.activeElement };
+      modalTitle.textContent = opts.title || '';
+      modalBody.textContent = opts.message || '';
+      modalOk.textContent = opts.confirmText || 'OK';
+      modalOk.classList.toggle('danger', Boolean(opts.danger));
+      if (opts.cancelText === null) {
+        modalCancel.hidden = true;
+      } else {
+        modalCancel.hidden = false;
+        modalCancel.textContent = opts.cancelText || 'Cancel';
+      }
+      modalActions.classList.toggle('single', modalCancel.hidden);
+      if (opts.verbatim) {
+        modalLink.hidden = false;
+        modalLink.value = opts.verbatim;
+      } else {
+        modalLink.hidden = true;
+        modalLink.value = '';
+      }
+      modalEl.hidden = false;
+      modalEl.classList.add('open');
+      syncLock();
+      if (opts.verbatim) {
+        modalLink.focus();
+        modalLink.select();
+      } else {
+        modalOk.focus();
+      }
+    });
+  }
+
+  function closeModal(value) {
+    if (!pending) return;
+    var job = pending;
+    pending = null;
+    modalEl.classList.remove('open');
+    modalEl.hidden = true;
+    modalLink.hidden = true;
+    syncLock();
+    job.resolve(value);
+    if (job.back && job.back.isConnected && typeof job.back.focus === 'function') {
+      try { job.back.focus(); } catch (err) { /* ignore */ }
+    }
+  }
+
+  function openSheet() {
+    sheetGen += 1;
+    sheetReturn = document.activeElement;
+    sheetEl.hidden = false;
+    sheetEl.classList.remove('open');
+    syncLock();
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        sheetEl.classList.add('open');
+        syncLock();
+        var field = formEl.elements.bill;
+        if (field && field.focus) field.focus();
+      });
+    });
+  }
+
+  function closeSheet() {
+    var gen = ++sheetGen;
+    var back = sheetReturn;
+    editingId = null;
+    sheetEl.classList.remove('open');
+    syncLock();
+    setTimeout(function () {
+      if (gen !== sheetGen) return;
+      sheetEl.hidden = true;
+      syncLock();
+      if (back && back.isConnected && typeof back.focus === 'function') {
+        try { back.focus(); } catch (err) { /* ignore */ }
+      }
+    }, reduceMotion() ? 0 : 280);
+  }
+
+  function clearErrors() {
+    formEl.querySelectorAll('.invalid').forEach(function (el) {
+      el.classList.remove('invalid');
+    });
+    formEl.querySelectorAll('[aria-invalid]').forEach(function (el) {
+      el.removeAttribute('aria-invalid');
+    });
+    formEl.querySelectorAll('.hint').forEach(function (el) { el.remove(); });
+  }
+
+  function flag(input, message) {
+    input.classList.add('invalid');
+    input.setAttribute('aria-invalid', 'true');
+    var wrap = input.closest('.money-input');
+    if (wrap) wrap.classList.add('invalid');
+    var field = input.closest('.field');
+    if (!field) return;
+    var hint = field.querySelector('.hint');
+    if (!hint) {
+      hint = document.createElement('p');
+      hint.className = 'hint';
+      field.appendChild(hint);
+    }
+    hint.textContent = message;
+  }
+
+  function updateMonth() {
+    var label = monthLabel();
+    eyebrow.textContent = label;
+    resetBtn.setAttribute('aria-label', 'Reset for new month, ' + label);
+  }
+
+  function tweenMoney(el, next) {
+    var target = roundMoney(Number(next) || 0);
+    var from = Number(el.dataset.amount || '0');
+    if (!Number.isFinite(from)) from = 0;
+    el.dataset.amount = target.toFixed(2);
+    if (reduceMotion() || Math.abs(from - target) < 0.001) {
+      el.textContent = formatCAD(target);
+      return;
+    }
+    var start = performance.now();
+    var dur = 520;
+    var tick = function (now) {
+      if (el.dataset.amount !== target.toFixed(2)) return;
+      var p = Math.min(1, (now - start) / dur);
+      var eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = formatCAD(from + (target - from) * eased);
+      if (p < 1) requestAnimationFrame(tick);
+      else el.textContent = formatCAD(target);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  function updateTotals() {
+    var total = 0;
+    var paidSum = 0;
+    state.bills.forEach(function (b) {
+      total += b.amount;
+      if (isPaid(b.id)) paidSum += b.amount;
+    });
+    total = roundMoney(total);
+    paidSum = roundMoney(paidSum);
+    var still = roundMoney(Math.max(0, total - paidSum));
+    var ratio = total > 0 ? paidSum / total : 0;
+    var pct = Math.round(ratio * 100);
+    stillLabel.textContent = state.bills.length && still === 0 ? 'All caught up' : 'Still to pay';
+    tweenMoney(stillEl, still);
+    tweenMoney(totalEl, total);
+    tweenMoney(paidEl, paidSum);
+    ringValue.style.strokeDasharray = String(RING_C);
+    ringValue.style.strokeDashoffset = String(RING_C * (1 - Math.max(0, Math.min(1, ratio))));
+    ringValue.style.strokeLinecap = pct === 0 || pct === 100 ? 'butt' : 'round';
+    ringLabel.textContent = pct + '%';
+    ringWrap.setAttribute('aria-label', pct + '% of bill dollars paid this month');
+    barFill.style.width = pct + '%';
+  }
+
+  function syncShare() {
+    var empty = state.bills.length === 0;
+    shareBtn.disabled = empty;
+    shareBtn.title = empty ? 'Add a bill before sharing' : 'Copy or share a link to this list';
+    var fab = document.querySelector('.fab-wrap');
+    if (fab) fab.hidden = empty;
+  }
+
+  function updateCounts() {
+    filtersEl.querySelectorAll('.count').forEach(function (el) {
+      el.textContent = String(countFor(el.dataset.countFor));
+    });
+  }
+
+  function renderChips() {
+    filtersEl.replaceChildren();
+    CHIPS.forEach(function (chip) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (filter === chip.id ? ' on' : '');
+      btn.dataset.filter = chip.id;
+      btn.setAttribute('aria-pressed', filter === chip.id ? 'true' : 'false');
+      var label = document.createElement('span');
+      label.textContent = chip.label;
+      var count = document.createElement('span');
+      count.className = 'count';
+      count.dataset.countFor = chip.id;
+      count.textContent = String(countFor(chip.id));
+      btn.append(label, count);
+      btn.addEventListener('click', function () { setFilter(chip.id); });
+      filtersEl.appendChild(btn);
+    });
+  }
+
+  function setFilter(id) {
+    filter = id;
+    filtersEl.querySelectorAll('.chip').forEach(function (btn) {
+      var on = btn.dataset.filter === filter;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    renderList();
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function billCard(bill) {
+    var paid = isPaid(bill.id);
+    var card = document.createElement('article');
+    card.className = 'bill glass' + (paid ? ' is-paid' : '');
+    card.dataset.id = bill.id;
+    card.dataset.who = bill.who || '';
+
+    var check = document.createElement('button');
+    check.type = 'button';
+    check.className = 'check';
+    check.setAttribute('aria-pressed', paid ? 'true' : 'false');
+    check.setAttribute('aria-label', (paid ? 'Mark ' + bill.bill + ' not paid' : 'Mark ' + bill.bill + ' paid'));
+    check.innerHTML = '<span class="face"><svg viewBox="0 0 24 24" class="tick" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7.5"></path></svg></span>';
+
+    var main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'bill-main';
+    var sr = el('span', 'sr', 'Edit ');
+    var name = el('span', 'name', bill.bill);
+    var figures = el('div', 'figures');
+    figures.append(
+      el('span', 'amount', formatCAD(bill.amount)),
+      el('span', 'due', bill.due || 'No day'),
+      el('span', 'paid-tag', 'Paid')
+    );
+    figures.lastChild.setAttribute('aria-hidden', 'true');
+    var meta = el('p', 'meta');
+    function sep() {
+      if (!meta.childNodes.length) return;
+      var dot = el('span', 'sep', '·');
+      dot.setAttribute('aria-hidden', 'true');
+      meta.appendChild(dot);
+    }
+    sep();
+    meta.appendChild(el('span', null, bill.category));
+    if (bill.who) {
+      sep();
+      meta.appendChild(el('span', 'who who-' + bill.who.toLowerCase(), bill.who));
+    }
+    if (bill.payFrom) {
+      sep();
+      meta.appendChild(el('span', 'pay', bill.payFrom));
+    }
+    main.append(sr, name, figures, meta);
+    card.append(check, main);
+    return card;
+  }
+
+  function emptyState() {
+    var wrap = el('div', 'empty glass');
+    wrap.insertAdjacentHTML('afterbegin', EMPTY_ART);
+    wrap.appendChild(el('h2', null, 'No bills yet'));
+    var copy = el('p', null, 'Add what you owe this month. It stays in this browser only — nothing is sent anywhere.');
+    var add = el('button', 'btn primary', 'Add a bill');
+    add.type = 'button';
+    add.dataset.action = 'add';
+    var demo = el('button', 'btn ghost', 'Try demo data');
+    demo.type = 'button';
+    demo.dataset.action = 'demo';
+    wrap.append(copy, add, demo);
+    return wrap;
+  }
+
+  function filteredEmpty() {
+    var wrap = el('div', 'empty glass');
+    wrap.appendChild(el('h2', null, 'Nothing in this filter'));
+    wrap.appendChild(el('p', null, 'No bills match. Show the full list to see everything saved on this phone.'));
+    var btn = el('button', 'btn ghost', 'Show all');
+    btn.type = 'button';
+    btn.dataset.action = 'show-all';
+    wrap.appendChild(btn);
+    return wrap;
+  }
+
+  function renderList() {
+    listEl.replaceChildren();
+    demoFooter.hidden = state.bills.length === 0;
+    if (!state.bills.length) {
+      listEl.appendChild(emptyState());
+      return;
+    }
+    var bills = visibleBills();
+    if (!bills.length) {
+      listEl.appendChild(filteredEmpty());
+      return;
+    }
+    groupBills(bills).forEach(function (group) {
+      var section = document.createElement('section');
+      section.className = 'group';
+      section.appendChild(el('h2', 'group-label', group.label));
+      group.items.forEach(function (bill) { section.appendChild(billCard(bill)); });
+      listEl.appendChild(section);
+    });
+  }
+
+  function renderAll() {
+    updateMonth();
+    updateTotals();
+    updateCounts();
+    syncShare();
+    renderList();
+  }
+
+  function burst(target) {
+    var old = target.querySelector('.burst');
+    if (old) old.remove();
+    var layer = document.createElement('span');
+    layer.className = 'burst';
+    layer.setAttribute('aria-hidden', 'true');
+    for (var i = 0; i < 8; i++) {
+      var dot = document.createElement('i');
+      var angle = (Math.PI * 2 * i) / 8;
+      dot.style.setProperty('--dx', Math.cos(angle).toFixed(4));
+      dot.style.setProperty('--dy', Math.sin(angle).toFixed(4));
+      dot.style.background = i % 2 ? '#c4b5fd' : '#7ef0d8';
+      layer.appendChild(dot);
+    }
+    target.appendChild(layer);
+    setTimeout(function () { layer.remove(); }, 600);
+  }
+
+  function togglePaid(btn) {
+    var card = btn.closest('.bill');
+    if (!card) return;
+    var id = card.dataset.id;
+    var bill = state.bills.find(function (b) { return b.id === id; });
+    if (!bill) return;
+    var next = !isPaid(id);
+    var key = monthKey();
+    var list = new Set(state.paid[key] || []);
+    if (next) list.add(id);
+    else list.delete(id);
+    state.paid[key] = Array.from(list);
+    save();
+    card.classList.toggle('is-paid', next);
+    card.classList.remove('leaving');
+    btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    btn.setAttribute('aria-label', next ? 'Mark ' + bill.bill + ' not paid' : 'Mark ' + bill.bill + ' paid');
+    if (next) {
+      btn.classList.remove('pop');
+      void btn.offsetWidth;
+      btn.classList.add('pop');
+      if (!reduceMotion()) burst(btn);
+    }
+    updateTotals();
+    updateCounts();
+    if (filter === 'unpaid' && next) {
+      card.classList.add('leaving');
+      setTimeout(function () {
+        if (filter === 'unpaid' && isPaid(id)) renderList();
+      }, 340);
+    }
+  }
+
+  function openNew() {
+    editingId = null;
+    formEl.reset();
+    var any = formEl.querySelector('input[name="who"][value="any"]');
+    if (any) any.checked = true;
+    formEl.category.value = 'Other';
+    deleteBtn.hidden = true;
+    sheetTitle.textContent = 'New bill';
+    clearErrors();
+    openSheet();
+  }
+
+  function openEdit(id) {
+    var bill = state.bills.find(function (b) { return b.id === id; });
+    if (!bill) return;
+    editingId = id;
+    formEl.reset();
+    formEl.bill.value = bill.bill;
+    formEl.amount.value = bill.amount.toFixed(2);
+    formEl.due.value = bill.due;
+    formEl.payFrom.value = bill.payFrom;
+    var want = bill.who || 'any';
+    var radio = formEl.querySelector('input[name="who"][value="' + want + '"]');
+    if (radio) radio.checked = true;
+    formEl.category.value = CATEGORIES.indexOf(bill.category) === -1 ? 'Other' : bill.category;
+    deleteBtn.hidden = false;
+    sheetTitle.textContent = 'Edit bill';
+    clearErrors();
+    openSheet();
+  }
+
+  function saveForm(event) {
+    event.preventDefault();
+    clearErrors();
+    var name = cleanText(formEl.bill.value, 80);
+    var amount = cleanAmount(formEl.amount.value);
+    var ok = true;
+    if (!name) {
+      flag(formEl.bill, 'Give the bill a name.');
+      ok = false;
+    }
+    if (amount == null) {
+      flag(formEl.amount, 'Enter an amount like 12.50.');
+      ok = false;
+    }
+    if (!ok) {
+      var bad = formEl.querySelector('input.invalid, select.invalid');
+      if (bad && bad.focus) bad.focus();
+      return;
+    }
+    var whoRadio = formEl.querySelector('input[name="who"]:checked');
+    var wasEdit = Boolean(editingId);
+    var data = {
+      id: editingId || uid(),
+      bill: name,
+      amount: amount,
+      due: cleanText(formEl.due.value, 60),
+      payFrom: cleanText(formEl.payFrom.value, 60),
+      who: matchWho(whoRadio ? whoRadio.value : ''),
+      category: matchCategory(formEl.category.value)
+    };
+    if (wasEdit) {
+      var index = state.bills.findIndex(function (b) { return b.id === data.id; });
+      if (index >= 0) state.bills[index] = data;
+    } else {
+      state.bills.push(data);
+    }
+    save();
+    filter = 'all';
+    setFilter('all');
+    closeSheet();
+    renderAll();
+    toast(wasEdit ? 'Bill updated' : 'Bill added');
+    var node = listEl.querySelector('[data-id="' + (window.CSS && CSS.escape ? CSS.escape(data.id) : data.id) + '"]');
+    if (node && node.scrollIntoView) {
+      node.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' });
+    }
+  }
+
+  function deleteBill() {
+    var bill = state.bills.find(function (b) { return b.id === editingId; });
+    if (!bill) return;
+    ask({
+      title: 'Delete bill?',
+      message: 'Delete "' + bill.bill + '"? This removes it from this device.',
+      confirmText: 'Delete',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      var id = bill.id;
+      state.bills = state.bills.filter(function (b) { return b.id !== id; });
+      save();
+      closeSheet();
+      renderAll();
+      toast('Bill deleted');
+    });
+  }
+
+  function resetMonth() {
+    var label = monthLabel();
+    ask({
+      title: 'Reset ' + label + '?',
+      message: 'This clears every paid tick for ' + label + '. Your bills stay on this device.',
+      confirmText: 'Reset for new month',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      state.paid[monthKey()] = [];
+      save();
+      renderAll();
+      toast('Cleared paid ticks for ' + label);
+    });
+  }
+
+  function loadDemo() {
+    var run = function () {
+      state.bills = DEMO.map(function (item) { return normalizeImported(item); });
+      save();
+      setFilter('all');
+      renderAll();
+      toast('Loaded example bills');
+    };
+    if (!state.bills.length) {
+      run();
+      return;
+    }
+    ask({
+      title: 'Load example bills?',
+      message: 'This replaces the list on this device with 5 fake bills.',
+      confirmText: 'Load examples'
+    }).then(function (ok) {
+      if (ok) run();
+    });
+  }
+
+  function shareList() {
+    if (!state.bills.length) {
+      toast('Add a bill before sharing.');
+      return;
+    }
+    var url = buildShareUrl(state.bills);
+    var payload = { title: 'Bills Checklist', text: 'Household bill list', url: url };
+    var finishCopy = function () {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        return Promise.reject(new Error('no clipboard'));
+      }
+      return navigator.clipboard.writeText(url).then(function () {
+        toast(url.length > 6000
+          ? 'Link copied. It is long, so a notes app may hold it better than a text.'
+          : 'Link copied. It includes names and amounts.');
+      });
+    };
+    var fallback = function () {
+      finishCopy().catch(function () {
+        ask({
+          title: 'Share list',
+          message: 'Copy this link and open it on the other phone. It includes names and amounts.',
+          confirmText: 'Done',
+          cancelText: null,
+          verbatim: url
+        });
+      });
+    };
+    if (typeof navigator.share === 'function') {
+      navigator.share(payload).then(function () {}, function (err) {
+        if (err && err.name === 'AbortError') return;
+        fallback();
+      });
+      return;
+    }
+    fallback();
+  }
+
+  function readImportToken() {
+    var hash = location.hash || '';
+    var prefix = '#import=';
+    if (hash.indexOf(prefix) !== 0) return null;
+    var token = hash.slice(prefix.length);
+    try { token = decodeURIComponent(token); } catch (err) { /* keep raw */ }
+    return token;
+  }
+
+  function clearHash() {
+    var next = location.pathname + location.search;
+    try {
+      history.replaceState(null, '', next || '/');
+    } catch (err) {
+      try { location.hash = ''; } catch (err2) { /* ignore */ }
+    }
+  }
+
+  function billsWord(n) {
+    return n + ' ' + (n === 1 ? 'bill' : 'bills');
+  }
+
+  function runImport(token) {
+    var bills;
+    try {
+      bills = decodeBills(token);
+    } catch (err) {
+      return ask({
+        title: 'Could not load bills',
+        message: err.message || 'That import link could not be read.',
+        confirmText: 'OK',
+        cancelText: null
+      }).then(function () {});
+    }
+    var n = bills.length;
+    var existing = state.bills.length;
+    var message = 'Load ' + billsWord(n) + ' onto this device?';
+    if (existing) {
+      message += ' This replaces the ' + billsWord(existing) + ' already saved on this device.';
+    }
+    return ask({
+      title: 'Load bills?',
+      message: message,
+      confirmText: 'Load'
+    }).then(function (ok) {
+      if (!ok) return;
+      state.bills = bills;
+      save();
+      setFilter('all');
+      renderAll();
+      toast('Loaded ' + billsWord(n));
+    });
+  }
+
+  function consumeImport() {
+    var token = readImportToken();
+    if (token == null || importBusy) return;
+    clearHash();
+    importBusy = true;
+    Promise.resolve(runImport(token)).then(function () {
+      importBusy = false;
+    }, function () {
+      importBusy = false;
+    });
+  }
+
+  function onListClick(event) {
+    var target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('[data-action="demo"]')) { loadDemo(); return; }
+    if (target.closest('[data-action="add"]')) { openNew(); return; }
+    if (target.closest('[data-action="show-all"]')) { setFilter('all'); return; }
+    var check = target.closest('.check');
+    if (check) { togglePaid(check); return; }
+    var main = target.closest('.bill-main');
+    if (main) {
+      var card = main.closest('.bill');
+      if (card) openEdit(card.dataset.id);
+    }
+  }
+
+  function visibleFields(root) {
+    return Array.prototype.filter.call(
+      root.querySelectorAll('button, input, select, textarea'),
+      function (node) {
+        if (node.disabled || node.hidden) return false;
+        if (node.closest('[hidden]')) return false;
+        return true;
+      }
+    );
+  }
+
+  function onKey(event) {
+    if (event.key === 'Escape') {
+      if (!modalEl.hidden) {
+        event.preventDefault();
+        closeModal(modalCancel.hidden ? true : false);
+        return;
+      }
+      if (!sheetEl.hidden) {
+        event.preventDefault();
+        closeSheet();
+      }
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    var root = null;
+    if (!modalEl.hidden) root = modalEl.querySelector('.modal-card');
+    else if (!sheetEl.hidden) root = sheetEl.querySelector('.sheet');
+    if (!root) return;
+    var nodes = visibleFields(root);
+    if (!nodes.length) return;
+    var first = nodes[0];
+    var last = nodes[nodes.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function onStorage(event) {
+    if (event.key !== KEY) return;
+    if ((sheetEl && !sheetEl.hidden) || (modalEl && !modalEl.hidden)) return;
+    state = loadState();
+    renderAll();
+  }
+
+  function buildFormOptions() {
+    var whoBox = document.getElementById('who-picks');
+    var options = [{ value: 'any', label: 'Any' }].concat(WHO.map(function (name) {
+      return { value: name, label: name };
+    }));
+    options.forEach(function (opt) {
+      var label = document.createElement('label');
+      var input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'who';
+      input.value = opt.value;
+      input.checked = opt.value === 'any';
+      input.defaultChecked = opt.value === 'any';
+      var span = document.createElement('span');
+      span.textContent = opt.label;
+      label.append(input, span);
+      whoBox.appendChild(label);
+    });
+    var select = document.getElementById('category');
+    CATEGORIES.forEach(function (cat) {
+      var option = document.createElement('option');
+      option.value = cat;
+      option.textContent = cat;
+      option.selected = cat === 'Other';
+      option.defaultSelected = cat === 'Other';
+      select.appendChild(option);
+    });
+  }
+
+  function bind() {
+    document.getElementById('add-btn').addEventListener('click', openNew);
+    shareBtn.addEventListener('click', shareList);
+    resetBtn.addEventListener('click', resetMonth);
+    demoFooter.addEventListener('click', loadDemo);
+    document.getElementById('sheet-close').addEventListener('click', closeSheet);
+    document.getElementById('sheet-scrim').addEventListener('click', closeSheet);
+    deleteBtn.addEventListener('click', deleteBill);
+    formEl.addEventListener('submit', saveForm);
+    modalOk.addEventListener('click', function () { closeModal(true); });
+    modalCancel.addEventListener('click', function () { closeModal(false); });
+    document.getElementById('modal-scrim').addEventListener('click', function () {
+      closeModal(modalCancel.hidden ? true : false);
+    });
+    listEl.addEventListener('click', onListClick);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('hashchange', function () { consumeImport(); });
+    window.addEventListener('storage', onStorage);
+    formEl.addEventListener('input', function (event) {
+      var t = event.target;
+      if (!(t instanceof HTMLElement)) return;
+      t.classList.remove('invalid');
+      t.removeAttribute('aria-invalid');
+      var wrap = t.closest('.money-input');
+      if (wrap) wrap.classList.remove('invalid');
+      var field = t.closest('.field');
+      var hint = field && field.querySelector('.hint');
+      if (hint) hint.remove();
+    });
+  }
+
+  function cacheDom() {
+    appEl = document.getElementById('app');
+    listEl = document.getElementById('list');
+    filtersEl = document.getElementById('filters');
+    formEl = document.getElementById('bill-form');
+    sheetEl = document.getElementById('sheet');
+    modalEl = document.getElementById('modal');
+    stillEl = document.getElementById('still');
+    totalEl = document.getElementById('total');
+    paidEl = document.getElementById('paid');
+    barFill = document.getElementById('bar-fill');
+    ringValue = document.getElementById('ring-value');
+    ringWrap = document.getElementById('ring-wrap');
+    ringLabel = document.getElementById('ring-label');
+    stillLabel = document.getElementById('still-label');
+    eyebrow = document.getElementById('eyebrow');
+    shareBtn = document.getElementById('share-btn');
+    resetBtn = document.getElementById('reset-btn');
+    deleteBtn = document.getElementById('delete-btn');
+    sheetTitle = document.getElementById('sheet-title');
+    demoFooter = document.getElementById('demo-footer');
+    modalTitle = document.getElementById('modal-title');
+    modalBody = document.getElementById('modal-body');
+    modalLink = document.getElementById('modal-link');
+    modalCancel = document.getElementById('modal-cancel');
+    modalOk = document.getElementById('modal-ok');
+    modalActions = document.getElementById('modal-actions');
+    toastEl = document.getElementById('toast');
+  }
+
+  function init() {
+    cacheDom();
+    state = loadState();
+    buildFormOptions();
+    bind();
+    renderChips();
+    renderAll();
+    consumeImport();
+  }
+
+  window.BillsChecklist = {
+    storageKey: KEY,
+    demoBills: DEMO,
+    encodeBills: encodeBills,
+    decodeBills: decodeBills,
+    toBase64Url: toBase64Url,
+    fromBase64Url: fromBase64Url,
+    formatCAD: formatCAD,
+    buildShareUrl: buildShareUrl,
+    monthLabel: monthLabel,
+    getState: function () { return state; }
+  };
+
+  if (document.getElementById('app')) init();
+})();
