@@ -90,7 +90,7 @@ try {
   var stillEl, totalEl, paidEl, barFill, ringValue, ringWrap, ringLabel, stillLabel;
   var eyebrow, shareBtn, resetBtn, deleteBtn, sheetTitle, demoFooter;
   var importText, importError, importGen = 0, importReturn = null;
-  var authSheet, authEmail, authCode, authCodeField, authSend, authVerify, authError, authNote, authStatus, authLink, authContinue;
+  var authSheet, authEmail, authSend, authError, authNote, authStatus, authLink, authContinue;
   var authGen = 0, authReturn = null, authEmailSent = '';
   var signInBtn, signedInBox, accountEmail, signOutBtn, uploadLocalBtn, syncNote;
   var modalTitle, modalBody, modalLink, modalCancel, modalAlt, modalOk, modalActions, toastEl;
@@ -1310,10 +1310,8 @@ try {
     document.getElementById('auth-close').addEventListener('click', closeAuth);
     document.getElementById('auth-scrim').addEventListener('click', closeAuth);
     document.getElementById('auth-form').addEventListener('submit', sendCode);
-    authVerify.addEventListener('click', verifyCode);
     authContinue.addEventListener('click', pasteOrContinue);
     authEmail.addEventListener('input', clearAuthError);
-    authCode.addEventListener('input', clearAuthError);
     authLink.addEventListener('input', clearAuthError);
     demoFooter.addEventListener('click', loadDemo);
     document.getElementById('sheet-close').addEventListener('click', closeSheet);
@@ -1354,10 +1352,7 @@ try {
     importError = document.getElementById('import-error');
     authSheet = document.getElementById('auth-sheet');
     authEmail = document.getElementById('auth-email');
-    authCode = document.getElementById('auth-code');
-    authCodeField = document.getElementById('auth-code-field');
     authSend = document.getElementById('auth-send');
-    authVerify = document.getElementById('auth-verify');
     authError = document.getElementById('auth-error');
     authNote = document.getElementById('auth-note');
     authStatus = document.getElementById('auth-status');
@@ -1863,7 +1858,7 @@ try {
     }).then(function (res) {
       authSend.disabled = false;
       if (res.error) {
-        showAuthError(res.error.message || 'Could not send the email.');
+        showAuthError(emailLimitText(res.error) || res.error.message || 'Could not send the email.');
         return;
       }
       authEmailSent = email;
@@ -1872,29 +1867,18 @@ try {
         authStatus.textContent = 'Email sent to ' + email + '.';
       }
       authLink.focus();
-    }, function () {
+    }, function (err) {
       authSend.disabled = false;
-      showAuthError('Could not send the email.');
+      showAuthError(emailLimitText(err) || 'Could not send the email.');
     });
   }
 
-  function verifyCode() {
-    if (!supabase) return;
-    clearAuthError();
-    var email = (authEmailSent || authEmail.value).trim();
-    var token = authCode.value.replace(/\D/g, '');
-    if (!/^\d{6}$/.test(token)) {
-      showAuthError('Enter the 6-digit code from the email.');
-      return;
+  function emailLimitText(error) {
+    var msg = ((error && error.message) || '') + ' ' + ((error && error.code) || '') + ' ' + ((error && error.status) || '');
+    if (/rate limit|over_email_send_rate_limit|too many|429/i.test(msg)) {
+      return 'Email limit reached (about 2 per hour). Use the link already in your email, or try again in an hour.';
     }
-    authVerify.disabled = true;
-    supabase.auth.verifyOtp({ email: email, token: token, type: 'email' }).then(function (res) {
-      authVerify.disabled = false;
-      if (res.error) showAuthError(res.error.message || 'That code did not work. Request a new one.');
-    }, function () {
-      authVerify.disabled = false;
-      showAuthError('That code did not work. Request a new one.');
-    });
+    return '';
   }
 
   function signOut() {

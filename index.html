@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,650&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=4">
+  <link rel="stylesheet" href="./styles.css?v=5">
   <style>html, body { background: #070b14; }</style>
 </head>
 <body>
@@ -95,6 +95,7 @@
     <nav id="filters" class="chips" aria-label="Filter bills"></nav>
     <main id="list"></main>
     <button type="button" id="demo-footer" class="text-btn" hidden>Try demo data</button>
+    <p class="version">v5</p>
 
     <div class="fab-wrap">
       <button type="button" id="add-btn" class="fab">
@@ -181,24 +182,21 @@
         </button>
       </div>
       <form id="auth-form" autocomplete="on" novalidate>
-        <p id="auth-status" class="fine" hidden></p>
+        <p id="auth-note" class="fine">We'll email you a sign-in link. Copy it (press and hold, Copy Link) and paste it below.</p>
         <label class="field">
           <span>Email</span>
           <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@email.com">
         </label>
-        <button type="submit" class="btn primary" id="auth-send">Send code</button>
-        <p id="auth-note" class="fine">The email has a Sign in link. Don't open it — copy the link and paste it here.</p>
+        <button type="submit" class="btn primary" id="auth-send">Email me a link</button>
+        <p id="auth-status" class="fine" hidden></p>
+        <p class="auth-section" id="auth-paste-title">Already have a sign-in link? Paste it here</p>
         <label class="field">
-          <span>Paste sign-in link</span>
-          <textarea id="auth-link" rows="3" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="https://…"></textarea>
+          <span class="sr">Sign-in link</span>
+          <textarea id="auth-link" rows="4" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="https://…" aria-labelledby="auth-paste-title"></textarea>
         </label>
-        <button type="button" class="btn primary" id="auth-continue">Paste / Continue</button>
-        <label class="field" id="auth-code-field">
-          <span>6-digit code</span>
-          <input id="auth-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">
-        </label>
-        <button type="button" class="btn ghost" id="auth-verify">Verify code</button>
+        <button type="button" class="btn primary" id="auth-continue">Continue</button>
         <p id="auth-error" class="hint" hidden></p>
+        <p class="version">v5</p>
       </form>
     </div>
   </div>
@@ -219,6 +217,11 @@
 
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p class="noscript">Bills Checklist needs JavaScript. It still keeps your list only in this browser.</p></noscript>
-  <script type="module" src="./app.js?v=4"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    }
+  </script>
+  <script type="module" src="./app.js?v=5"></script>
 </body>
 </html>
