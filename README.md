@@ -2,6 +2,8 @@
 
 Phone-first household bill checklist. It is a static site (`index.html`, `styles.css`, `app.js`) with no build step and no backend, so it can be hosted from the repository root.
 
+Live site: https://dirtman96.github.io/bills-checklist/
+
 Bills and paid ticks live only in this browser's `localStorage` (`bills-checklist.v1`). Nothing is uploaded. The page starts empty.
 
 ## Use it

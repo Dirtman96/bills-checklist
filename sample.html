@@ -14,15 +14,15 @@
 <body>
   <main>
     <p>Loading example bills…</p>
-    <noscript><p><a href="index.html">Open Bills Checklist</a></p></noscript>
+    <noscript><p><a href="./index.html">Open Bills Checklist</a></p></noscript>
   </main>
-  <script src="app.js"></script>
+  <script src="./app.js"></script>
   <script>
     var api = window.BillsChecklist;
     if (!api) {
       document.querySelector('main').textContent = 'Could not prepare the example list.';
     } else {
-      location.replace('index.html#import=' + api.encodeBills(api.demoBills));
+      location.replace('./index.html#import=' + api.encodeBills(api.demoBills));
     }
   </script>
 </body>

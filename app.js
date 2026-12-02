@@ -915,7 +915,7 @@
   function clearHash() {
     var next = location.pathname + location.search;
     try {
-      history.replaceState(null, '', next || '/');
+      history.replaceState(null, '', next || './');
     } catch (err) {
       try { location.hash = ''; } catch (err2) { /* ignore */ }
     }
