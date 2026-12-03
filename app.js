@@ -103,6 +103,7 @@ try {
   var deviceBackup = null;
   var realtimeChannel = null;
   var remoteMuted = 0;
+  var refreshTimer = 0;
   var sessionToken = 0;
   var joinDenied = false;
 
@@ -1319,6 +1320,8 @@ try {
     document.addEventListener('keydown', onKey);
     window.addEventListener('hashchange', function () { consumeImport(); });
     window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onAppVisible);
+    window.addEventListener('focus', onAppVisible);
     formEl.addEventListener('input', function (event) {
       var t = event.target;
       if (!(t instanceof HTMLElement)) return;
@@ -1425,8 +1428,10 @@ try {
   function applyCloudRows(rows) {
     var bills = (rows || []).map(fromCloud);
     var paidIds = (rows || []).filter(function (row) { return row.paid; }).map(function (row) { return row.id; });
+    var before = stateSig();
     state.bills = bills;
     state.paid[monthKey()] = paidIds;
+    if (stateSig() === before) return;
     save();
     renderAll();
   }
@@ -1473,7 +1478,7 @@ try {
     if (uploadLocalBtn) uploadLocalBtn.hidden = !(on && deviceBackup && deviceBackup.bills && deviceBackup.bills.length);
     if (syncNote) {
       syncNote.textContent = on
-        ? 'Synced for ' + (userEmail || 'this household') + '. Paid ticks are shared.'
+        ? 'Synced for ' + (userEmail || 'this household') + '. Changes show up live.'
         : 'Saved on this phone. Reset clears this month’s ticks.';
     }
     if (!supabase && signInBtn) signInBtn.hidden = true;
@@ -1484,6 +1489,29 @@ try {
     refreshFromCloud();
   }
 
+  function muteRemote(delay) {
+    remoteMuted += 1;
+    var done = false;
+    return function unmute() {
+      if (done) return;
+      done = true;
+      setTimeout(function () {
+        remoteMuted = Math.max(0, remoteMuted - 1);
+      }, typeof delay === 'number' ? delay : 800);
+    };
+  }
+
+  function stateSig() {
+    var paid = new Set(state.paid[monthKey()] || []);
+    return state.bills.map(function (bill) {
+      return [
+        bill.id, bill.bill, bill.amount, bill.due || '', bill.payFrom || '',
+        bill.who || '', bill.category || '', String(bill.sort == null ? '' : bill.sort),
+        paid.has(bill.id) ? '1' : '0'
+      ].join('\u0001');
+    }).sort().join('\n');
+  }
+
   function refreshFromCloud() {
     if (!supabase || !householdId) return Promise.resolve();
     return supabase.from('bills').select('*').order('sort', { ascending: true, nullsFirst: false }).then(function (res) {
@@ -1492,10 +1520,25 @@ try {
     });
   }
 
+  function scheduleRefreshFromCloud() {
+    if (!supabase || !householdId) return;
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(function () {
+      refreshTimer = 0;
+      refreshFromCloud();
+    }, 80);
+  }
+
+  function onAppVisible() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    scheduleRefreshFromCloud();
+  }
+
   function pushUpdate(bill) {
     if (!supabase || !householdId) return;
     var sort = typeof bill.sort === 'number' ? bill.sort : nextSort();
     bill.sort = sort;
+    var unmute = muteRemote();
     supabase.from('bills').update({
       household_id: householdId,
       bill: bill.bill,
@@ -1508,53 +1551,62 @@ try {
       sort: sort,
       updated_by: userId
     }).eq('id', bill.id).eq('household_id', householdId).then(function (res) {
+      unmute();
       if (res.error) reportCloudError('Could not sync that change.');
-    }, function () { reportCloudError('Could not sync that change.'); });
+    }, function () { unmute(); reportCloudError('Could not sync that change.'); });
   }
 
   function pushInsert(bills) {
     if (!supabase || !householdId || !bills.length) return;
+    var unmute = muteRemote();
     var rows = bills.map(function (bill) {
       if (typeof bill.sort !== 'number') bill.sort = nextSort();
       return toCloud(bill, bill.sort, isPaid(bill.id));
     });
     supabase.from('bills').insert(rows).then(function (res) {
+      unmute();
       if (res.error) reportCloudError('Could not sync the new bills.');
-    }, function () { reportCloudError('Could not sync the new bills.'); });
+    }, function () { unmute(); reportCloudError('Could not sync the new bills.'); });
   }
 
   function pushPaid(id, paid) {
     if (!supabase || !householdId) return;
+    var unmute = muteRemote();
     supabase.from('bills').update({
       paid: paid,
       household_id: householdId,
       updated_by: userId
     }).eq('id', id).eq('household_id', householdId).then(function (res) {
+      unmute();
       if (res.error) reportCloudError('Could not sync that change.');
-    }, function () { reportCloudError('Could not sync that change.'); });
+    }, function () { unmute(); reportCloudError('Could not sync that change.'); });
   }
 
   function pushDelete(id) {
     if (!supabase || !householdId) return;
+    var unmute = muteRemote();
     supabase.from('bills').delete().eq('id', id).eq('household_id', householdId).then(function (res) {
+      unmute();
       if (res.error) reportCloudError('Could not sync that change.');
-    }, function () { reportCloudError('Could not sync that change.'); });
+    }, function () { unmute(); reportCloudError('Could not sync that change.'); });
   }
 
   function pushResetPaid() {
     if (!supabase || !householdId) return;
+    var unmute = muteRemote();
     supabase.from('bills').update({
       paid: false,
       household_id: householdId,
       updated_by: userId
     }).eq('household_id', householdId).then(function (res) {
+      unmute();
       if (res.error) reportCloudError('Could not sync the reset.');
-    }, function () { reportCloudError('Could not sync the reset.'); });
+    }, function () { unmute(); reportCloudError('Could not sync the reset.'); });
   }
 
   function pushReplace(bills) {
     if (!supabase || !householdId) return Promise.resolve();
-    remoteMuted += 1;
+    var unmute = muteRemote(1200);
     var rows = bills.map(function (bill, index) {
       var sort = typeof bill.sort === 'number' ? bill.sort : index;
       bill.sort = sort;
@@ -1565,10 +1617,10 @@ try {
       if (!rows.length) return { error: null };
       return supabase.from('bills').insert(rows);
     }).then(function (ins) {
-      remoteMuted = Math.max(0, remoteMuted - 1);
+      unmute();
       if (ins && ins.error) throw ins.error;
     }).catch(function () {
-      remoteMuted = Math.max(0, remoteMuted - 1);
+      unmute();
       reportCloudError('Could not sync the list.');
     });
   }
@@ -1576,12 +1628,15 @@ try {
   function onRemote(payload) {
     if (remoteMuted || !payload) return;
     var event = payload.eventType || payload.event;
+    var before = stateSig();
     if (event === 'DELETE') {
       var oldId = payload.old && payload.old.id;
       if (!oldId) return;
+      if (!state.bills.some(function (bill) { return bill.id === oldId; })) return;
       state.bills = state.bills.filter(function (bill) { return bill.id !== oldId; });
       var key = monthKey();
       state.paid[key] = (state.paid[key] || []).filter(function (id) { return id !== oldId; });
+      if (stateSig() === before) return;
       save();
       renderAll();
       return;
@@ -1598,21 +1653,24 @@ try {
     if (row.paid) paid.add(bill.id);
     else paid.delete(bill.id);
     state.paid[paidKey] = Array.from(paid);
+    if (stateSig() === before) return;
     save();
     renderAll();
   }
 
   function subscribe(session) {
-    if (!supabase) return;
-    if (realtimeChannel) {
-      supabase.removeChannel(realtimeChannel);
-      realtimeChannel = null;
-    }
+    if (!supabase || !householdId) return;
+    unsubscribe();
     if (session && session.access_token && supabase.realtime && supabase.realtime.setAuth) {
       supabase.realtime.setAuth(session.access_token);
     }
-    realtimeChannel = supabase.channel('household-bills')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'bills' }, onRemote)
+    var filter = 'household_id=eq.' + householdId;
+    realtimeChannel = supabase.channel('household-bills:' + householdId)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'bills', filter: filter }, onRemote)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'bills', filter: filter }, onRemote)
+      // DELETE cannot use the household_id filter while replica identity is default
+      // (old row has only the primary key, so that filter would drop every delete).
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'bills' }, onRemote)
       .subscribe();
   }
 
