@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,650&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="./styles.css?v=7">
   <style>html, body { background: #070b14; }</style>
 </head>
 <body>
@@ -41,6 +41,7 @@
         <div id="signed-in" hidden>
           <p id="account-email"></p>
           <button type="button" id="sign-out-btn" class="text-btn">Sign out</button>
+          <button type="button" id="change-password-btn" class="text-btn">Change password</button>
           <button type="button" id="upload-local-btn" class="text-btn" hidden>Upload this device's bills instead</button>
         </div>
       </div>
@@ -95,7 +96,7 @@
     <nav id="filters" class="chips" aria-label="Filter bills"></nav>
     <main id="list"></main>
     <button type="button" id="demo-footer" class="text-btn" hidden>Try demo data</button>
-    <p class="version">v6</p>
+    <p class="version">v7</p>
 
     <div class="fab-wrap">
       <button type="button" id="add-btn" class="fab">
@@ -165,8 +166,8 @@
           <textarea id="import-text" rows="6" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="Paste the full link, or just the token after #import="></textarea>
         </label>
         <p id="import-error" class="hint" hidden></p>
-        <p class="fine">Stays on this device. Nothing is uploaded.</p>
-        <button type="submit" class="btn primary" id="import-continue">Continue</button>
+        <p class="fine">New bills are merged into this list. If you are signed in, they are also saved to the household.</p>
+        <button type="submit" class="btn primary" id="import-continue">Import</button>
       </form>
     </div>
   </div>
@@ -182,21 +183,43 @@
         </button>
       </div>
       <form id="auth-form" autocomplete="on" novalidate>
-        <p id="auth-note" class="fine">Step 1: enter your email and tap “Email me a sign-in link”. Step 2: in Gmail, press and hold the link, tap Copy Link, then paste it here. Don’t tap the link.</p>
+        <p id="auth-note" class="fine">Enter your email and password to sync this household’s bills.</p>
         <label class="field">
           <span>Email</span>
-          <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@email.com">
+          <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="username" maxlength="120" placeholder="you@email.com">
         </label>
-        <button type="submit" class="btn primary" id="auth-send">Email me a sign-in link</button>
-        <p id="auth-status" class="fine" hidden></p>
-        <p class="auth-section" id="auth-paste-title">Sign-in link from the email</p>
         <label class="field">
-          <span class="sr">Sign-in link from the email</span>
-          <textarea id="auth-link" rows="4" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="https://…" aria-labelledby="auth-paste-title"></textarea>
+          <span>Password</span>
+          <input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="120">
         </label>
-        <button type="button" class="btn primary" id="auth-continue">Continue</button>
+        <button type="submit" class="btn primary" id="auth-send">Sign in</button>
         <p id="auth-error" class="hint" hidden></p>
-        <p class="version">v6</p>
+        <p class="version">v7</p>
+      </form>
+    </div>
+  </div>
+
+  <div id="password-sheet" hidden>
+    <div class="scrim" id="password-scrim"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="password-title">
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="sheet-title-row">
+        <h2 id="password-title">Change password</h2>
+        <button type="button" id="password-close" class="icon-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <form id="password-form" autocomplete="on" novalidate>
+        <label class="field">
+          <span>New password</span>
+          <input id="password-new" name="new-password" type="password" autocomplete="new-password" minlength="6" maxlength="120">
+        </label>
+        <label class="field">
+          <span>Confirm password</span>
+          <input id="password-confirm" name="confirm-password" type="password" autocomplete="new-password" minlength="6" maxlength="120">
+        </label>
+        <button type="submit" class="btn primary" id="password-save">Save password</button>
+        <p id="password-error" class="hint" hidden></p>
       </form>
     </div>
   </div>
@@ -222,6 +245,6 @@
       navigator.serviceWorker.register('./sw.js').catch(function () {});
     }
   </script>
-  <script type="module" src="./app.js?v=6"></script>
+  <script type="module" src="./app.js?v=7"></script>
 </body>
 </html>

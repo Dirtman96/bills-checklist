@@ -90,9 +90,10 @@ try {
   var stillEl, totalEl, paidEl, barFill, ringValue, ringWrap, ringLabel, stillLabel;
   var eyebrow, shareBtn, resetBtn, deleteBtn, sheetTitle, demoFooter;
   var importText, importError, importGen = 0, importReturn = null;
-  var authSheet, authEmail, authSend, authError, authNote, authStatus, authLink, authContinue;
-  var authGen = 0, authReturn = null, authEmailSent = '';
-  var verifyInFlight = false;
+  var authSheet, authEmail, authPassword, authSend, authError, authNote;
+  var authGen = 0, authReturn = null;
+  var passwordSheet, passwordNew, passwordConfirm, passwordSave, passwordError, changePasswordBtn;
+  var passwordGen = 0, passwordReturn = null;
   var signInSettled = false;
   var signInBtn, signedInBox, accountEmail, signOutBtn, uploadLocalBtn, syncNote;
   var modalTitle, modalBody, modalLink, modalCancel, modalAlt, modalOk, modalActions, toastEl;
@@ -414,11 +415,13 @@ try {
     var sheetOpen = sheetEl && !sheetEl.hidden && sheetEl.classList.contains('open');
     var importOpen = importSheet && !importSheet.hidden && importSheet.classList.contains('open');
     var authOpen = authSheet && !authSheet.hidden && authSheet.classList.contains('open');
-    document.body.classList.toggle('lock', modalOpen || sheetOpen || importOpen || authOpen);
-    if (appEl) appEl.inert = modalOpen || sheetOpen || importOpen || authOpen;
+    var passwordOpen = passwordSheet && !passwordSheet.hidden && passwordSheet.classList.contains('open');
+    document.body.classList.toggle('lock', modalOpen || sheetOpen || importOpen || authOpen || passwordOpen);
+    if (appEl) appEl.inert = modalOpen || sheetOpen || importOpen || authOpen || passwordOpen;
     if (sheetEl) sheetEl.inert = Boolean(modalOpen);
     if (importSheet) importSheet.inert = Boolean(modalOpen);
     if (authSheet) authSheet.inert = Boolean(modalOpen);
+    if (passwordSheet) passwordSheet.inert = Boolean(modalOpen);
   }
 
   function ask(opts) {
@@ -991,6 +994,10 @@ try {
     return [b.bill, b.amount, b.due, b.payFrom, b.who, b.category].join('\u0001');
   }
 
+  function mergeKey(b) {
+    return String(b && b.bill ? b.bill : '').trim().toLowerCase() + '\u0001' + String(roundMoney(Number(b && b.amount) || 0));
+  }
+
   function tokenFromPaste(raw) {
     var text = String(raw || '').trim();
     if (!text) throw new Error('Paste your private link, or just the token.');
@@ -1075,10 +1082,10 @@ try {
   }
 
   function mergeBills(bills) {
-    var seen = new Set(state.bills.map(billKey));
+    var seen = new Set(state.bills.map(mergeKey));
     var added = [];
     bills.forEach(function (bill) {
-      var key = billKey(bill);
+      var key = mergeKey(bill);
       if (seen.has(key)) return;
       seen.add(key);
       if (typeof bill.sort !== 'number') bill.sort = nextSort();
@@ -1109,19 +1116,9 @@ try {
       importText.focus();
       return;
     }
-    ask({
-      title: 'Load bills?',
-      message: 'Load ' + billsWord(bills.length) + ' onto this device?',
-      confirmText: 'Replace',
-      altText: 'Merge',
-      cancelText: 'Cancel'
-    }).then(function (choice) {
-      if (choice !== true && choice !== 'merge') return;
-      if (choice === 'merge') mergeBills(bills);
-      else replaceBills(bills);
-      importText.value = '';
-      closeImport();
-    });
+    mergeBills(bills);
+    importText.value = '';
+    closeImport();
   }
 
   function readImportToken() {
@@ -1151,31 +1148,11 @@ try {
     try {
       bills = decodeBills(token);
     } catch (err) {
-      return ask({
-        title: 'Could not load bills',
-        message: err.message || 'That import link could not be read.',
-        confirmText: 'OK',
-        cancelText: null
-      }).then(function () {});
+      toast(err.message || 'That import link could not be read.');
+      return Promise.resolve();
     }
-    var n = bills.length;
-    var existing = state.bills.length;
-    var message = 'Load ' + billsWord(n) + ' onto this device?';
-    if (existing) {
-      message += ' This replaces the ' + billsWord(existing) + ' already saved on this device.';
-    }
-    return ask({
-      title: 'Load bills?',
-      message: message,
-      confirmText: 'Load'
-    }).then(function (ok) {
-      if (!ok) return;
-      state.bills = bills;
-      save();
-      setFilter('all');
-      renderAll();
-      toast('Loaded ' + billsWord(n));
-    });
+    mergeBills(bills);
+    return Promise.resolve();
   }
 
   function consumeImport() {
@@ -1234,6 +1211,11 @@ try {
         closeImport();
         return;
       }
+      if (passwordSheet && !passwordSheet.hidden) {
+        event.preventDefault();
+        closePasswordSheet();
+        return;
+      }
       if (authSheet && !authSheet.hidden) {
         event.preventDefault();
         closeAuth();
@@ -1245,6 +1227,7 @@ try {
     if (!modalEl.hidden) root = modalEl.querySelector('.modal-card');
     else if (!sheetEl.hidden) root = sheetEl.querySelector('.sheet');
     else if (importSheet && !importSheet.hidden) root = importSheet.querySelector('.sheet');
+    else if (passwordSheet && !passwordSheet.hidden) root = passwordSheet.querySelector('.sheet');
     else if (authSheet && !authSheet.hidden) root = authSheet.querySelector('.sheet');
     if (!root) return;
     var nodes = visibleFields(root);
@@ -1311,10 +1294,16 @@ try {
     uploadLocalBtn.addEventListener('click', uploadDeviceInstead);
     document.getElementById('auth-close').addEventListener('click', closeAuth);
     document.getElementById('auth-scrim').addEventListener('click', closeAuth);
-    document.getElementById('auth-form').addEventListener('submit', sendCode);
-    authContinue.addEventListener('click', pasteOrContinue);
+    document.getElementById('auth-form').addEventListener('submit', signInWithPassword);
     authEmail.addEventListener('input', clearAuthError);
-    authLink.addEventListener('input', clearAuthError);
+    if (authPassword) authPassword.addEventListener('input', clearAuthError);
+    if (changePasswordBtn) changePasswordBtn.addEventListener('click', openPasswordSheet);
+    var passwordClose = document.getElementById('password-close');
+    var passwordScrim = document.getElementById('password-scrim');
+    var passwordForm = document.getElementById('password-form');
+    if (passwordClose) passwordClose.addEventListener('click', closePasswordSheet);
+    if (passwordScrim) passwordScrim.addEventListener('click', closePasswordSheet);
+    if (passwordForm) passwordForm.addEventListener('submit', saveNewPassword);
     demoFooter.addEventListener('click', loadDemo);
     document.getElementById('sheet-close').addEventListener('click', closeSheet);
     document.getElementById('sheet-scrim').addEventListener('click', closeSheet);
@@ -1354,17 +1343,21 @@ try {
     importError = document.getElementById('import-error');
     authSheet = document.getElementById('auth-sheet');
     authEmail = document.getElementById('auth-email');
+    authPassword = document.getElementById('auth-password');
     authSend = document.getElementById('auth-send');
     authError = document.getElementById('auth-error');
     authNote = document.getElementById('auth-note');
-    authStatus = document.getElementById('auth-status');
-    authLink = document.getElementById('auth-link');
-    authContinue = document.getElementById('auth-continue');
     signInBtn = document.getElementById('sign-in-btn');
     signedInBox = document.getElementById('signed-in');
     accountEmail = document.getElementById('account-email');
     signOutBtn = document.getElementById('sign-out-btn');
+    changePasswordBtn = document.getElementById('change-password-btn');
     uploadLocalBtn = document.getElementById('upload-local-btn');
+    passwordSheet = document.getElementById('password-sheet');
+    passwordNew = document.getElementById('password-new');
+    passwordConfirm = document.getElementById('password-confirm');
+    passwordSave = document.getElementById('password-save');
+    passwordError = document.getElementById('password-error');
     syncNote = document.getElementById('sync-note');
     modalEl = document.getElementById('modal');
     stillEl = document.getElementById('still');
@@ -1641,43 +1634,33 @@ try {
     return supabase.from('bills').select('*').order('sort', { ascending: true, nullsFirst: false }).then(function (res) {
       if (res.error) throw res.error;
       var cloud = res.data || [];
-      if (cloud.length) {
-        applyCloudRows(cloud);
-        var cloudSigEarly = contentSig(state.bills, state.paid[monthKey()]);
-        var localSigEarly = contentSig(snapshot, paidIds);
-        if (snapshot.length && cloudSigEarly !== localSigEarly) rememberBackup(snapshot, paidIds);
-        else clearBackup();
-        renderAccount();
-        return null;
-      }
-      if (!snapshot.length) {
-        applyCloudRows(cloud);
-        clearBackup();
-        renderAccount();
-        return null;
-      }
-      if (!cloud.length && snapshot.length) {
-        clearBackup();
-        state.bills = snapshot.map(function (bill, index) {
-          var copy = persistShape(bill);
-          if (typeof copy.sort !== 'number') copy.sort = index;
-          return copy;
-        });
-        state.paid[monthKey()] = (paidIds || []).filter(function (id) {
-          return state.bills.some(function (bill) { return bill.id === id; });
-        });
-        save();
-        renderAll();
-        return pushReplace(state.bills).then(function () {
-          toast('Uploaded this phone’s bills.');
-        });
-      }
-      applyCloudRows(cloud);
-      var cloudSig = contentSig(state.bills, state.paid[monthKey()]);
-      var localSig = contentSig(snapshot, paidIds);
-      if (cloud.length && snapshot.length && cloudSig !== localSig) rememberBackup(snapshot, paidIds);
-      else clearBackup();
+      var merged = cloud.map(fromCloud);
+      var seen = new Set(merged.map(mergeKey));
+      var added = [];
+      (snapshot || []).forEach(function (bill) {
+        var copy = persistShape(bill);
+        if (seen.has(mergeKey(copy))) return;
+        seen.add(mergeKey(copy));
+        if (typeof copy.sort !== 'number') copy.sort = nextSort();
+        merged.push(copy);
+        added.push(copy);
+      });
+      var localPaidKeys = new Set();
+      (snapshot || []).forEach(function (bill) {
+        if ((paidIds || []).indexOf(bill.id) >= 0) localPaidKeys.add(mergeKey(bill));
+      });
+      var paid = new Set();
+      cloud.forEach(function (row) { if (row.paid) paid.add(row.id); });
+      merged.forEach(function (bill) {
+        if (localPaidKeys.has(mergeKey(bill))) paid.add(bill.id);
+      });
+      state.bills = merged;
+      state.paid[monthKey()] = Array.from(paid);
+      save();
+      renderAll();
+      clearBackup();
       renderAccount();
+      if (added.length) return pushInsert(added);
       return null;
     });
   }
@@ -1772,185 +1755,122 @@ try {
     }, reduceMotion() ? 0 : 280);
   }
 
-  var SIGN_IN_TYPES = { signup: 1, invite: 1, magiclink: 1, recovery: 1, email_change: 1, email: 1 };
-
-  function parseSignInLink(raw) {
-    var text = String(raw || '').trim();
-    if (!text) throw new Error('Paste the Sign in link from the email.');
-    var found = text.match(/https?:\/\/[^\s<>"']+/i);
-    var urlText = (found ? found[0] : text).replace(/[)\].,>]+$/, '');
-    var url;
-    try { url = new URL(urlText); }
-    catch (err) {
-      throw new Error('That sign-in link could not be read. Copy it again without opening it.');
+  function passwordErrorText(error) {
+    var msg = ((error && error.message) || '') + ' ' + ((error && error.code) || '') + ' ' + ((error && error.status) || '');
+    if (/rate limit|too many|429/i.test(msg)) {
+      return 'Too many tries. Wait a minute and try again.';
     }
-    var hash = url.hash.charAt(0) === '#' ? url.hash.slice(1) : url.hash;
-    var hashParams = new URLSearchParams(hash);
-    var access = hashParams.get('access_token') || url.searchParams.get('access_token');
-    var refresh = hashParams.get('refresh_token') || url.searchParams.get('refresh_token');
-    if (access && refresh) {
-      return { kind: 'session', access_token: access, refresh_token: refresh };
-    }
-    var code = url.searchParams.get('code') || hashParams.get('code');
-    if (code) return { kind: 'code', code: code };
-    var tokenHash = url.searchParams.get('token') || hashParams.get('token');
-    if (tokenHash) {
-      var type = (url.searchParams.get('type') || hashParams.get('type') || 'magiclink').toLowerCase();
-      if (!SIGN_IN_TYPES[type]) type = 'magiclink';
-      return { kind: 'token_hash', token_hash: tokenHash, type: type };
-    }
-    throw new Error('That sign-in link is invalid or expired. Send a new email and paste the new link without opening it.');
+    return 'Wrong email or password.';
   }
 
-  function linkError() {
-    return 'That sign-in link is invalid or expired. Send a new email and paste the new link without opening it.';
-  }
-
-  function currentSession(res) {
-    return res && res.data && res.data.session ? res.data.session : null;
-  }
-
-  function finishSignInSuccess() {
-    signInSettled = true;
-    verifyInFlight = false;
-    if (authContinue) authContinue.disabled = false;
-    clearAuthError();
-    if (authSheet && !authSheet.hidden) closeAuth();
-  }
-
-  function failSignInOrUseSession() {
-    return supabase.auth.getSession().then(function (res) {
-      var session = currentSession(res);
-      if (session || signInSettled) {
-        finishSignInSuccess();
-        if (session) handleSession(session);
-        return;
-      }
-      verifyInFlight = false;
-      if (authContinue) authContinue.disabled = false;
-      if (!signInSettled) showAuthError(linkError());
-    }, function () {
-      verifyInFlight = false;
-      if (authContinue) authContinue.disabled = false;
-      if (!signInSettled) showAuthError(linkError());
-    });
-  }
-
-  function applySignInLink(parsed) {
-    if (verifyInFlight) return Promise.resolve();
-    if (!supabase) return Promise.resolve();
-    authContinue.disabled = true;
-    verifyInFlight = true;
-    return supabase.auth.getSession().then(function (existing) {
-      var session = currentSession(existing);
-      if (session || signInSettled) {
-        finishSignInSuccess();
-        if (session) handleSession(session);
-        return null;
-      }
-      var run;
-      if (parsed.kind === 'session') {
-        run = supabase.auth.setSession({ access_token: parsed.access_token, refresh_token: parsed.refresh_token });
-      } else if (parsed.kind === 'code') {
-        run = supabase.auth.exchangeCodeForSession(parsed.code);
-      } else {
-        run = supabase.auth.verifyOtp({ token_hash: parsed.token_hash, type: parsed.type });
-      }
-      return run.then(function (res) {
-        var signed = currentSession(res);
-        if (signed) {
-          finishSignInSuccess();
-          return;
-        }
-        return failSignInOrUseSession();
-      }, function () {
-        return failSignInOrUseSession();
-      });
-    }, function () {
-      verifyInFlight = false;
-      if (authContinue) authContinue.disabled = false;
-      showAuthError(linkError());
-    });
-  }
-
-  function pasteOrContinue() {
-    if (!supabase) return;
-    if (verifyInFlight) return;
-    if (signInSettled) {
-      clearAuthError();
-      if (authSheet && !authSheet.hidden) closeAuth();
-      return;
-    }
-    clearAuthError();
-    var value = authLink.value.trim();
-    if (value) {
-      try { applySignInLink(parseSignInLink(value)); }
-      catch (err) { showAuthError(err.message); }
-      return;
-    }
-    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
-      showAuthError('Copy the Sign in link, then paste it into the box.');
-      authLink.focus();
-      return;
-    }
-    authContinue.disabled = true;
-    navigator.clipboard.readText().then(function (text) {
-      authContinue.disabled = false;
-      var pasted = String(text || '').trim();
-      if (!pasted) {
-        showAuthError('Copy the Sign in link, then tap Paste / Continue.');
-        return;
-      }
-      authLink.value = pasted;
-      try { applySignInLink(parseSignInLink(pasted)); }
-      catch (err) { showAuthError(err.message); }
-    }, function () {
-      authContinue.disabled = false;
-      showAuthError('Copy the Sign in link, then paste it into the box.');
-      authLink.focus();
-    });
-  }
-
-  function sendCode(event) {
+  function signInWithPassword(event) {
     event.preventDefault();
     if (!supabase) return;
     clearAuthError();
-    var email = authEmail.value.trim();
-    if (!email || email.indexOf('@') < 1) {
-      showAuthError('Enter the email you were invited with.');
+    var email = authEmail ? authEmail.value.trim() : '';
+    var password = authPassword ? authPassword.value : '';
+    if (!email || email.indexOf('@') < 1 || !password) {
+      showAuthError('Enter your email and password.');
       return;
     }
     authSend.disabled = true;
-    supabase.auth.signInWithOtp({
-      email: email,
-      options: {
-        shouldCreateUser: true,
-        emailRedirectTo: 'https://dirtman96.github.io/bills-checklist/'
-      }
-    }).then(function (res) {
+    supabase.auth.signInWithPassword({ email: email, password: password }).then(function (res) {
       authSend.disabled = false;
-      if (res.error) {
-        showAuthError(emailLimitText(res.error) || res.error.message || 'Could not send the email.');
+      if (res.error || !res.data || !res.data.session) {
+        showAuthError(passwordErrorText(res.error));
         return;
       }
-      authEmailSent = email;
-      if (authStatus) {
-        authStatus.hidden = false;
-        authStatus.textContent = 'Email sent to ' + email + '.';
-      }
-      authLink.focus();
+      signInSettled = true;
+      clearAuthError();
+      if (authPassword) authPassword.value = '';
+      if (authSheet && !authSheet.hidden) closeAuth();
     }, function (err) {
       authSend.disabled = false;
-      showAuthError(emailLimitText(err) || 'Could not send the email.');
+      showAuthError(passwordErrorText(err));
     });
   }
 
-  function emailLimitText(error) {
-    var msg = ((error && error.message) || '') + ' ' + ((error && error.code) || '') + ' ' + ((error && error.status) || '');
-    if (/rate limit|over_email_send_rate_limit|too many|429/i.test(msg)) {
-      return 'Email limit reached (about 2 per hour). Use the link already in your email, or try again in an hour.';
+  function showPasswordError(message) {
+    if (!passwordError) return;
+    passwordError.hidden = false;
+    passwordError.textContent = message;
+  }
+
+  function clearPasswordError() {
+    if (!passwordError) return;
+    passwordError.hidden = true;
+    passwordError.textContent = '';
+  }
+
+  function openPasswordSheet() {
+    if (!supabase || !householdId) return;
+    if (sheetEl && !sheetEl.hidden) closeSheet();
+    if (importSheet && !importSheet.hidden) closeImport();
+    if (authSheet && !authSheet.hidden) closeAuth();
+    passwordGen += 1;
+    passwordReturn = document.activeElement;
+    clearPasswordError();
+    if (passwordNew) passwordNew.value = '';
+    if (passwordConfirm) passwordConfirm.value = '';
+    passwordSheet.hidden = false;
+    passwordSheet.classList.remove('open');
+    syncLock();
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        passwordSheet.classList.add('open');
+        syncLock();
+        if (passwordNew) passwordNew.focus();
+      });
+    });
+  }
+
+  function closePasswordSheet() {
+    if (!passwordSheet) return;
+    var gen = ++passwordGen;
+    var back = passwordReturn;
+    passwordSheet.classList.remove('open');
+    syncLock();
+    setTimeout(function () {
+      if (gen !== passwordGen) return;
+      passwordSheet.hidden = true;
+      syncLock();
+      if (passwordNew) passwordNew.value = '';
+      if (passwordConfirm) passwordConfirm.value = '';
+      if (back && back.isConnected && typeof back.focus === 'function') {
+        try { back.focus(); } catch (err) { /* ignore */ }
+      }
+    }, reduceMotion() ? 0 : 280);
+  }
+
+  function saveNewPassword(event) {
+    event.preventDefault();
+    if (!supabase) return;
+    clearPasswordError();
+    var next = passwordNew ? passwordNew.value : '';
+    var confirm = passwordConfirm ? passwordConfirm.value : '';
+    if (!next || next.length < 6) {
+      showPasswordError('Use at least 6 characters.');
+      return;
     }
-    return '';
+    if (next !== confirm) {
+      showPasswordError('Those passwords do not match.');
+      return;
+    }
+    if (passwordSave) passwordSave.disabled = true;
+    supabase.auth.updateUser({ password: next }).then(function (res) {
+      if (passwordSave) passwordSave.disabled = false;
+      if (res.error) {
+        showPasswordError(res.error.message || 'Could not update the password.');
+        return;
+      }
+      if (passwordNew) passwordNew.value = '';
+      if (passwordConfirm) passwordConfirm.value = '';
+      closePasswordSheet();
+      toast('Password updated.');
+    }, function () {
+      if (passwordSave) passwordSave.disabled = false;
+      showPasswordError('Could not update the password.');
+    });
   }
 
   function signOut() {
@@ -2023,7 +1943,6 @@ try {
     buildShareUrl: buildShareUrl,
     monthLabel: monthLabel,
     getState: function () { return state; },
-    parseSignInLink: parseSignInLink
   };
 
   if (document.getElementById('app')) init();
