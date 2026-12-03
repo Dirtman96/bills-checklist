@@ -92,6 +92,8 @@ try {
   var importText, importError, importGen = 0, importReturn = null;
   var authSheet, authEmail, authSend, authError, authNote, authStatus, authLink, authContinue;
   var authGen = 0, authReturn = null, authEmailSent = '';
+  var verifyInFlight = false;
+  var signInSettled = false;
   var signInBtn, signedInBox, accountEmail, signOutBtn, uploadLocalBtn, syncNote;
   var modalTitle, modalBody, modalLink, modalCancel, modalAlt, modalOk, modalActions, toastEl;
   var householdId = null;
@@ -689,7 +691,7 @@ try {
     wrap.insertAdjacentHTML('afterbegin', EMPTY_ART);
     wrap.appendChild(el('h2', null, 'No bills yet'));
     var copy = el('p', null, 'Add what you owe this month. It stays in this browser only — nothing is sent anywhere.');
-    var tip = el('p', 'tip', 'Using the Home Screen app? Copy your private link and tap Import bills.');
+    var tip = el('p', 'tip', 'To load bills onto this phone, copy your private import link and tap Import bills. This is only for loading bills, not for signing in.');
     var importBtn = el('button', 'btn primary', 'Import bills');
     importBtn.type = 'button';
     importBtn.dataset.action = 'import';
@@ -1630,6 +1632,7 @@ try {
     householdId = null;
     userEmail = '';
     userId = null;
+    signInSettled = false;
     unsubscribe();
     renderAccount();
   }
@@ -1638,6 +1641,21 @@ try {
     return supabase.from('bills').select('*').order('sort', { ascending: true, nullsFirst: false }).then(function (res) {
       if (res.error) throw res.error;
       var cloud = res.data || [];
+      if (cloud.length) {
+        applyCloudRows(cloud);
+        var cloudSigEarly = contentSig(state.bills, state.paid[monthKey()]);
+        var localSigEarly = contentSig(snapshot, paidIds);
+        if (snapshot.length && cloudSigEarly !== localSigEarly) rememberBackup(snapshot, paidIds);
+        else clearBackup();
+        renderAccount();
+        return null;
+      }
+      if (!snapshot.length) {
+        applyCloudRows(cloud);
+        clearBackup();
+        renderAccount();
+        return null;
+      }
       if (!cloud.length && snapshot.length) {
         clearBackup();
         state.bills = snapshot.map(function (bill, index) {
@@ -1788,27 +1806,81 @@ try {
     return 'That sign-in link is invalid or expired. Send a new email and paste the new link without opening it.';
   }
 
-  function applySignInLink(parsed) {
-    var run;
-    if (parsed.kind === 'session') {
-      run = supabase.auth.setSession({ access_token: parsed.access_token, refresh_token: parsed.refresh_token });
-    } else if (parsed.kind === 'code') {
-      run = supabase.auth.exchangeCodeForSession(parsed.code);
-    } else {
-      run = supabase.auth.verifyOtp({ token_hash: parsed.token_hash, type: parsed.type });
-    }
-    authContinue.disabled = true;
-    return run.then(function (res) {
-      authContinue.disabled = false;
-      if (!res || res.error || !res.data || !res.data.session) showAuthError(linkError());
+  function currentSession(res) {
+    return res && res.data && res.data.session ? res.data.session : null;
+  }
+
+  function finishSignInSuccess() {
+    signInSettled = true;
+    verifyInFlight = false;
+    if (authContinue) authContinue.disabled = false;
+    clearAuthError();
+    if (authSheet && !authSheet.hidden) closeAuth();
+  }
+
+  function failSignInOrUseSession() {
+    return supabase.auth.getSession().then(function (res) {
+      var session = currentSession(res);
+      if (session || signInSettled) {
+        finishSignInSuccess();
+        if (session) handleSession(session);
+        return;
+      }
+      verifyInFlight = false;
+      if (authContinue) authContinue.disabled = false;
+      if (!signInSettled) showAuthError(linkError());
     }, function () {
-      authContinue.disabled = false;
+      verifyInFlight = false;
+      if (authContinue) authContinue.disabled = false;
+      if (!signInSettled) showAuthError(linkError());
+    });
+  }
+
+  function applySignInLink(parsed) {
+    if (verifyInFlight) return Promise.resolve();
+    if (!supabase) return Promise.resolve();
+    authContinue.disabled = true;
+    verifyInFlight = true;
+    return supabase.auth.getSession().then(function (existing) {
+      var session = currentSession(existing);
+      if (session || signInSettled) {
+        finishSignInSuccess();
+        if (session) handleSession(session);
+        return null;
+      }
+      var run;
+      if (parsed.kind === 'session') {
+        run = supabase.auth.setSession({ access_token: parsed.access_token, refresh_token: parsed.refresh_token });
+      } else if (parsed.kind === 'code') {
+        run = supabase.auth.exchangeCodeForSession(parsed.code);
+      } else {
+        run = supabase.auth.verifyOtp({ token_hash: parsed.token_hash, type: parsed.type });
+      }
+      return run.then(function (res) {
+        var signed = currentSession(res);
+        if (signed) {
+          finishSignInSuccess();
+          return;
+        }
+        return failSignInOrUseSession();
+      }, function () {
+        return failSignInOrUseSession();
+      });
+    }, function () {
+      verifyInFlight = false;
+      if (authContinue) authContinue.disabled = false;
       showAuthError(linkError());
     });
   }
 
   function pasteOrContinue() {
     if (!supabase) return;
+    if (verifyInFlight) return;
+    if (signInSettled) {
+      clearAuthError();
+      if (authSheet && !authSheet.hidden) closeAuth();
+      return;
+    }
     clearAuthError();
     var value = authLink.value.trim();
     if (value) {
@@ -1918,7 +1990,12 @@ try {
   function startAuth() {
     if (!supabase) return;
     loadBackup();
-    supabase.auth.onAuthStateChange(function (_event, session) {
+    supabase.auth.onAuthStateChange(function (event, session) {
+      if (event === 'SIGNED_IN' && session) {
+        signInSettled = true;
+        clearAuthError();
+      }
+      if (event === 'SIGNED_OUT') signInSettled = false;
       setTimeout(function () { handleSession(session); }, 0);
     });
   }
