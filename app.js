@@ -66,7 +66,8 @@ try {
     { id: 'Brody', label: 'Brody' },
     { id: 'Catherine', label: 'Catherine' },
     { id: 'Joint', label: 'Joint' },
-    { id: 'unpaid', label: 'Unpaid' }
+    { id: 'unpaid', label: 'Unpaid' },
+    { id: 'paid', label: 'Paid' }
   ];
   var EMPTY_ART = '<svg viewBox="0 0 160 112" width="160" height="112" aria-hidden="true">' +
     '<rect x="28" y="16" width="104" height="80" rx="18" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.22)"/>' +
@@ -283,12 +284,16 @@ try {
     if (id === 'unpaid') {
       return state.bills.filter(function (b) { return !isPaid(b.id); }).length;
     }
+    if (id === 'paid') {
+      return state.bills.filter(function (b) { return isPaid(b.id); }).length;
+    }
     return state.bills.filter(function (b) { return b.who === id; }).length;
   }
 
   function visibleBills() {
     return state.bills.filter(function (b) {
       if (filter === 'unpaid') return !isPaid(b.id);
+      if (filter === 'paid') return isPaid(b.id);
       if (filter === 'all') return true;
       return b.who === filter;
     });
@@ -798,6 +803,12 @@ try {
       card.classList.add('leaving');
       setTimeout(function () {
         if (filter === 'unpaid' && isPaid(id)) renderList();
+      }, 340);
+    }
+    if (filter === 'paid' && !next) {
+      card.classList.add('leaving');
+      setTimeout(function () {
+        if (filter === 'paid' && !isPaid(id)) renderList();
       }, 340);
     }
   }
