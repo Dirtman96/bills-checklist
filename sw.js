@@ -1,5 +1,5 @@
-/* Bills Checklist v9. Network-first for pages so the Home Screen app picks up new HTML. */
-var CACHE_NAME = 'bills-checklist-v9';
+/* Bills Checklist v10. Network-first for pages so the Home Screen app picks up new HTML. */
+var CACHE_NAME = 'bills-checklist-v10';
 self.addEventListener('install', function () {
   self.skipWaiting();
 });

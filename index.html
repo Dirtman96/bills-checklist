@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,650&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=8">
+  <link rel="stylesheet" href="./styles.css?v=10">
   <style>html, body { background: #070b14; }</style>
 </head>
 <body>
@@ -47,56 +47,66 @@
       </div>
     </header>
 
-    <section class="hero glass" aria-label="This month">
-      <div class="hero-top">
-        <div>
-          <p id="still-label" class="kicker">Still to pay</p>
-          <p id="still" class="still-amount" data-amount="0.00">$0.00</p>
+    <section id="view-home" class="view" data-view="home">
+      <section class="hero glass" aria-label="This month">
+        <div class="hero-top">
+          <div>
+            <p id="still-label" class="kicker">Still to pay</p>
+            <p id="still" class="still-amount" data-amount="0.00">$0.00</p>
+          </div>
+          <div class="ring-wrap" id="ring-wrap" role="img" aria-label="0% of bill dollars paid this month">
+            <svg viewBox="0 0 72 72" class="ring" aria-hidden="true">
+              <defs>
+                <linearGradient id="ringGrad" x1="8" y1="4" x2="66" y2="68" gradientUnits="userSpaceOnUse">
+                  <stop offset="0" stop-color="#7ef0d8"/>
+                  <stop offset="1" stop-color="#c4b5fd"/>
+                </linearGradient>
+              </defs>
+              <circle class="ring-track" cx="36" cy="36" r="28"/>
+              <circle class="ring-value" id="ring-value" cx="36" cy="36" r="28" stroke="url(#ringGrad)"/>
+            </svg>
+            <div class="ring-label" id="ring-label">0%</div>
+          </div>
         </div>
-        <div class="ring-wrap" id="ring-wrap" role="img" aria-label="0% of bill dollars paid this month">
-          <svg viewBox="0 0 72 72" class="ring" aria-hidden="true">
-            <defs>
-              <linearGradient id="ringGrad" x1="8" y1="4" x2="66" y2="68" gradientUnits="userSpaceOnUse">
-                <stop offset="0" stop-color="#7ef0d8"/>
-                <stop offset="1" stop-color="#c4b5fd"/>
-              </linearGradient>
-            </defs>
-            <circle class="ring-track" cx="36" cy="36" r="28"/>
-            <circle class="ring-value" id="ring-value" cx="36" cy="36" r="28" stroke="url(#ringGrad)"/>
-          </svg>
-          <div class="ring-label" id="ring-label">0%</div>
+        <div class="stats">
+          <div>
+            <p class="kicker">Total bills</p>
+            <p id="total" class="stat" data-amount="0.00">$0.00</p>
+          </div>
+          <div>
+            <p class="kicker">Paid so far</p>
+            <p id="paid" class="stat" data-amount="0.00">$0.00</p>
+          </div>
         </div>
+        <div class="bar" aria-hidden="true"><span id="bar-fill"></span></div>
+      </section>
+
+      <div id="due-banner" class="due-banner" hidden></div>
+      <section id="recap" class="recap glass" aria-label="Monthly recap" hidden></section>
+
+      <div class="actions">
+        <button type="button" id="share-btn" class="btn ghost">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0 4 4M12 4 8 8"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>
+          Share list
+        </button>
+        <button type="button" id="reset-btn" class="btn ghost">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8"/><path d="M20 4v4h-4"/></svg>
+          Reset for new month
+        </button>
+        <button type="button" id="import-btn" class="btn ghost">Import bills</button>
       </div>
-      <div class="stats">
-        <div>
-          <p class="kicker">Total bills</p>
-          <p id="total" class="stat" data-amount="0.00">$0.00</p>
-        </div>
-        <div>
-          <p class="kicker">Paid so far</p>
-          <p id="paid" class="stat" data-amount="0.00">$0.00</p>
-        </div>
-      </div>
-      <div class="bar" aria-hidden="true"><span id="bar-fill"></span></div>
+      <p id="sync-note" class="fine">Saved on this phone. Reset clears this month’s ticks.</p>
+
+      <nav id="filters" class="chips" aria-label="Filter bills"></nav>
+      <main id="list"></main>
+      <button type="button" id="demo-footer" class="text-btn" hidden>Try demo data</button>
+      <p class="version">v10</p>
     </section>
 
-    <div class="actions">
-      <button type="button" id="share-btn" class="btn ghost">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0 4 4M12 4 8 8"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>
-        Share list
-      </button>
-      <button type="button" id="reset-btn" class="btn ghost">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8"/><path d="M20 4v4h-4"/></svg>
-        Reset for new month
-      </button>
-      <button type="button" id="import-btn" class="btn ghost">Import bills</button>
-    </div>
-    <p id="sync-note" class="fine">Saved on this phone. Reset clears this month’s ticks.</p>
-
-    <nav id="filters" class="chips" aria-label="Filter bills"></nav>
-    <main id="list"></main>
-    <button type="button" id="demo-footer" class="text-btn" hidden>Try demo data</button>
-    <p class="version">v9</p>
+    <section id="view-calendar" class="view" data-view="calendar" hidden aria-label="Calendar"></section>
+    <section id="view-payday" class="view" data-view="payday" hidden aria-label="Payday planner"></section>
+    <section id="view-debts" class="view" data-view="debts" hidden aria-label="Debt payoff"></section>
+    <section id="view-more" class="view" data-view="more" hidden aria-label="More"></section>
 
     <div class="fab-wrap">
       <button type="button" id="add-btn" class="fab">
@@ -104,6 +114,30 @@
         <span>Add</span>
       </button>
     </div>
+
+    <nav id="tabbar" class="tabbar glass" aria-label="Main">
+      <span class="tab-ind" id="tab-ind" aria-hidden="true"></span>
+      <button type="button" class="tab" data-tab="home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4v-5H9v5H5a1 1 0 0 1-1-1z"/></svg>
+        <span>Home</span>
+      </button>
+      <button type="button" class="tab" data-tab="calendar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>
+        <span>Calendar</span>
+      </button>
+      <button type="button" class="tab" data-tab="payday">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5v9M14.6 9.6c-.5-.7-1.4-1.1-2.6-1.1-1.5 0-2.5.7-2.5 1.8 0 2.5 5.2 1.2 5.2 3.8 0 1.1-1.1 1.9-2.7 1.9-1.2 0-2.2-.5-2.8-1.3"/></svg>
+        <span>Payday</span>
+      </button>
+      <button type="button" class="tab" data-tab="debts">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l6 6 3-3 7 7"/><path d="M15 17h5v-5"/></svg>
+        <span>Debts</span>
+      </button>
+      <button type="button" class="tab" data-tab="more">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
+        <span>More</span>
+      </button>
+    </nav>
   </div>
 
   <div id="sheet" hidden>
@@ -130,7 +164,7 @@
         </label>
         <label class="field">
           <span>Due</span>
-          <input id="f-due" name="due" maxlength="60" autocomplete="off" placeholder="1st, ~16th, Biweekly Tue">
+          <input id="f-due" name="due" maxlength="60" autocomplete="off" placeholder="1st, 13th &amp; 27th, Every 2nd Fri">
         </label>
         <label class="field">
           <span>Pay from</span>
@@ -144,9 +178,52 @@
           <span>Category</span>
           <select id="category" name="category"></select>
         </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Subscription?</span>
+            <select id="f-sub" name="sub">
+              <option value="auto">Auto (by category)</option>
+              <option value="yes">Yes</option>
+              <option value="no">No</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Billing cycle</span>
+            <select id="f-cycle" name="cycle">
+              <option value="auto">Auto (from due)</option>
+              <option value="monthly">Monthly</option>
+              <option value="yearly">Yearly</option>
+              <option value="biweekly">Every 2 weeks</option>
+              <option value="twice-monthly">Twice a month</option>
+            </select>
+          </label>
+        </div>
+        <label class="field" id="anchor-field" hidden>
+          <span>Set a real date</span>
+          <input id="f-anchor" name="anchor" type="date">
+          <small class="field-note">A known due date. Every-2-weeks and yearly bills count from it.</small>
+        </label>
+        <label class="field" id="cancel-field">
+          <span>How to cancel (note or link)</span>
+          <input id="f-cancel" name="cancel" maxlength="300" autocomplete="off" autocapitalize="off" placeholder="Link or steps">
+        </label>
         <button type="button" id="delete-btn" class="btn danger" hidden>Delete bill</button>
         <button type="submit" class="btn primary" id="save-btn">Save bill</button>
       </form>
+    </div>
+  </div>
+
+  <div id="gsheet" hidden>
+    <div class="scrim" id="gsheet-scrim"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="gsheet-title">
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="sheet-title-row">
+        <h2 id="gsheet-title"></h2>
+        <button type="button" id="gsheet-close" class="icon-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div id="gsheet-body" class="gbody"></div>
     </div>
   </div>
 
@@ -194,7 +271,7 @@
         </label>
         <button type="submit" class="btn primary" id="auth-send">Sign in</button>
         <p id="auth-error" class="hint" hidden></p>
-        <p class="version">v9</p>
+        <p class="version">v10</p>
       </form>
     </div>
   </div>
@@ -238,6 +315,7 @@
     </div>
   </div>
 
+  <div id="print-area" aria-hidden="true"></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p class="noscript">Bills Checklist needs JavaScript. It still keeps your list only in this browser.</p></noscript>
   <script>
@@ -245,6 +323,6 @@
       navigator.serviceWorker.register('./sw.js').catch(function () {});
     }
   </script>
-  <script type="module" src="./app.js?v=8"></script>
+  <script type="module" src="./app.js?v=10"></script>
 </body>
 </html>
