@@ -1359,3 +1359,38 @@ select {
   .period-foot { gap: 4px; }
   .foot-val { font-size: 14px; }
 }
+
+/* v12: one biweekly bill with a checkable row per payment, and the read-only note line */
+.note {
+  grid-column: 1 / -1;
+  margin: 2px 0 0;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.bill.multi { display: block; padding: 6px 8px 8px 4px; }
+.multi-head { padding-left: 14px; }
+.occs { display: grid; gap: 4px; margin-top: 2px; }
+.occ-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 0 2px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.05);
+  transition: background 0.3s ease, opacity 0.3s ease, transform 0.3s ease;
+}
+.occ-row.is-paid { background: linear-gradient(180deg, rgba(126, 240, 216, 0.14), rgba(255, 255, 255, 0.03)); }
+.occ-row.leaving { opacity: 0; transform: translateY(8px) scale(0.98); }
+.occ-row .check { width: 46px; height: 46px; }
+.occ-row .face { width: 34px; height: 34px; border-radius: 12px; }
+.occ-row .tick { width: 22px; height: 22px; }
+.occ-row .bill-main { min-height: 46px; }
+.occ-date { font-size: 15.5px; }
+.occ-row .meta:empty { display: none; }

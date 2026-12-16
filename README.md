@@ -44,3 +44,9 @@ The fragment is never sent to the host. On open, the page asks **Load N bills on
 A share link contains names, amounts, due text, and pay-from text. Leave real account numbers out of pay-from if the link might be forwarded.
 
 Amounts are shown as `$1,234.56`.
+
+## Every-2-weeks bills (v12)
+
+A bill set to *Every 2 weeks* with a real date shows one row per payment this month, each with its own tick. Signed-in
+households keep those ticks in `bill_occurrence_paid` (SQL files are in `../sql/`). A bill can also have an *Ends on*
+date, after which it leaves the list, totals and calendar. Run `node tests/dates.test.mjs` for the date helper tests.

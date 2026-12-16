@@ -90,7 +90,9 @@ try {
     '<rect x="68" y="66" width="34" height="6" rx="3" fill="rgba(255,255,255,0.18)"/>' +
     '</svg>';
 
-  var state = { bills: [], paid: {}, goals: [], debts: [], settings: defaultSettings() };
+  var state = { bills: [], paid: {}, occ: {}, goals: [], debts: [], settings: defaultSettings() };
+  var occCloud = null;
+  var cloudEndsOn = false;
   var historyRows = [];
   var dueInfo = new Map();
   var currentTab = 'home';
@@ -127,6 +129,7 @@ try {
   var userId = null;
   var deviceBackup = null;
   var realtimeChannel = null;
+  var occChannel = null;
   var remoteMuted = 0;
   var refreshTimer = 0;
   var sessionToken = 0;
@@ -228,6 +231,7 @@ try {
       isSub: raw.isSub === true || raw.isSub === false ? raw.isSub : null,
       cycle: CYCLES.indexOf(raw.cycle) === -1 ? null : raw.cycle,
       anchor: parseISODate(raw.anchor) ? String(raw.anchor).slice(0, 10) : '',
+      endsOn: parseISODate(raw.endsOn) ? String(raw.endsOn).slice(0, 10) : '',
       cancelInfo: cleanText(raw.cancelInfo, 300),
       prevAmount: raw.prevAmount == null || !Number.isFinite(Number(raw.prevAmount)) ? null : roundMoney(Number(raw.prevAmount)),
       amountChangedAt: typeof raw.amountChangedAt === 'string' && !isNaN(Date.parse(raw.amountChangedAt)) ? raw.amountChangedAt : null
@@ -416,6 +420,8 @@ try {
     var from = dateOnly(fromDate);
     var to = dateOnly(toDate);
     var out = [];
+    var ends = parseISODate(bill.endsOn);
+    if (ends && ends < to) to = ends;
     if (to < from) return out;
     var cycle = billCycle(bill);
     var rule = parseDueRule(bill.due);
@@ -556,13 +562,128 @@ try {
     return null;
   }
 
-  function dueStatus(bill, ctx) {
-    if (isPaid(bill.id)) return null;
-    var y = ctx.today.getFullYear();
-    var m = ctx.today.getMonth();
-    var occ = monthOccurrences(bill, y, m, ctx);
-    if (!occ.length) return null;
-    var days = dayDiff(ctx.today, occ[0]);
+  function billEnded(bill, ctx) {
+    var ends = parseISODate(bill.endsOn);
+    return Boolean(ends && ctx.today > ends);
+  }
+
+  function liveBills() {
+    var ctx = dctx();
+    return state.bills.filter(function (b) { return !billEnded(b, ctx); });
+  }
+
+  /* ---------- Per-occurrence paid state (biweekly bills) ---------- */
+
+  // True when biweekly bills are ticked per occurrence: always on this device, and when signed in
+  // only once the bill_occurrence_paid table answered. Otherwise the old one-tick-per-month behaviour.
+  function trackOcc() {
+    return !householdId || occCloud === true;
+  }
+
+  function occMode(bill, ctx) {
+    if (!trackOcc() || billCycle(bill) !== 'biweekly') return false;
+    var an = biweeklyAnchor(bill, ctx);
+    return Boolean(an && !an.est);
+  }
+
+  function occPaid(id, iso) {
+    var list = state.occ[id];
+    return Boolean(list && list.indexOf(iso) !== -1);
+  }
+
+  function setOccPaid(id, iso, paid) {
+    var set = new Set(state.occ[id] || []);
+    if (paid) set.add(iso);
+    else set.delete(iso);
+    var list = Array.from(set).sort();
+    if (list.length) state.occ[id] = list;
+    else delete state.occ[id];
+  }
+
+  // Earliest paid occurrence anywhere. Per-occurrence tracking began then, so older dates are not "missed".
+  function occTrackStart() {
+    var min = '';
+    Object.keys(state.occ).forEach(function (id) {
+      var list = state.occ[id];
+      if (list && list.length && (!min || list[0] < min)) min = list[0];
+    });
+    return min;
+  }
+
+  // The most recent occurrence on or before today (what bills.paid stands for on the server).
+  function latestOccurrence(bill, ctx) {
+    var list = occurrences(bill, addDaysTo(ctx.today, -14), ctx.today, ctx);
+    return list.length ? list[list.length - 1] : null;
+  }
+
+  // Last month's final occurrence, only while it is still unpaid and tracking had already started.
+  function carryOverOccurrence(bill, ctx) {
+    var first = new Date(ctx.today.getFullYear(), ctx.today.getMonth(), 1);
+    var prev = occurrences(bill, addDaysTo(first, -14), addDaysTo(first, -1), ctx);
+    if (!prev.length) return null;
+    var d = prev[prev.length - 1];
+    var iso = toISODate(d);
+    if (occPaid(bill.id, iso)) return null;
+    var start = occTrackStart();
+    if (!start || iso < start) return null;
+    return d;
+  }
+
+  // Keeps state.paid in step with "the latest occurrence is paid" (the server does the same to bills.paid).
+  function mirrorPaidFlag(bill, ctx) {
+    var d = latestOccurrence(bill, ctx);
+    var key = monthKey();
+    var set = new Set(state.paid[key] || []);
+    if (d && occPaid(bill.id, toISODate(d))) set.add(bill.id);
+    else set.delete(bill.id);
+    state.paid[key] = Array.from(set);
+  }
+
+  function billFlag(bill, ctx) {
+    if (!occMode(bill, ctx)) return isPaid(bill.id);
+    var d = latestOccurrence(bill, ctx);
+    return Boolean(d && occPaid(bill.id, toISODate(d)));
+  }
+
+  function itemKey(bill, iso) {
+    return iso ? bill.id + '|' + iso : bill.id;
+  }
+
+  // The checkable things for this month: one per bill, or one per occurrence for biweekly bills.
+  function billItems(bill, ctx) {
+    if (!occMode(bill, ctx)) return [{ bill: bill, iso: '', date: null, key: bill.id }];
+    var dates = monthOccurrences(bill, ctx.today.getFullYear(), ctx.today.getMonth(), ctx);
+    var carry = carryOverOccurrence(bill, ctx);
+    if (carry) dates.unshift(carry);
+    return dates.map(function (d) {
+      var iso = toISODate(d);
+      return { bill: bill, iso: iso, date: d, key: bill.id + '|' + iso };
+    });
+  }
+
+  function allItems() {
+    var ctx = dctx();
+    var out = [];
+    state.bills.forEach(function (bill) {
+      if (billEnded(bill, ctx)) return;
+      billItems(bill, ctx).forEach(function (item) { out.push(item); });
+    });
+    return out;
+  }
+
+  function itemPaid(item) {
+    return item.iso ? occPaid(item.bill.id, item.iso) : isPaid(item.bill.id);
+  }
+
+  function dueStatus(item, ctx) {
+    if (itemPaid(item)) return null;
+    var date = item.date;
+    if (!item.iso) {
+      var occ = monthOccurrences(item.bill, ctx.today.getFullYear(), ctx.today.getMonth(), ctx);
+      if (!occ.length) return null;
+      date = occ[0];
+    }
+    var days = dayDiff(ctx.today, date);
     if (days < 0) return { kind: 'overdue', days: days, label: 'Overdue' };
     if (days > ctx.dueSoon) return null;
     if (days === 0) return { kind: 'today', days: 0, label: 'Due today' };
@@ -573,9 +694,9 @@ try {
   function refreshDue() {
     var ctx = dctx();
     dueInfo = new Map();
-    state.bills.forEach(function (bill) {
-      var info = dueStatus(bill, ctx);
-      if (info) dueInfo.set(bill.id, info);
+    allItems().forEach(function (item) {
+      var info = dueStatus(item, ctx);
+      if (info) dueInfo.set(item.key, info);
     });
   }
 
@@ -584,26 +705,33 @@ try {
     return list.indexOf(id) !== -1;
   }
 
-  function countFor(id) {
-    if (id === 'all') return state.bills.length;
-    if (id === 'due') return dueInfo.size;
-    if (id === 'unpaid') {
-      return state.bills.filter(function (b) { return !isPaid(b.id); }).length;
-    }
-    if (id === 'paid') {
-      return state.bills.filter(function (b) { return isPaid(b.id); }).length;
-    }
-    return state.bills.filter(function (b) { return b.who === id; }).length;
+  function itemMatches(item, id) {
+    if (id === 'all') return true;
+    if (id === 'due') return dueInfo.has(item.key);
+    if (id === 'unpaid') return !itemPaid(item);
+    if (id === 'paid') return itemPaid(item);
+    return item.bill.who === id;
   }
 
-  function visibleBills() {
-    return state.bills.filter(function (b) {
-      if (filter === 'unpaid') return !isPaid(b.id);
-      if (filter === 'paid') return isPaid(b.id);
-      if (filter === 'due') return dueInfo.has(b.id);
-      if (filter === 'all') return true;
-      return b.who === filter;
+  function countFor(id) {
+    return allItems().filter(function (item) { return itemMatches(item, id); }).length;
+  }
+
+  // [{bill, items}] for bills with at least one item matching the current filter.
+  function visibleEntries() {
+    var byBill = new Map();
+    var entries = [];
+    allItems().forEach(function (item) {
+      if (!itemMatches(item, filter)) return;
+      var entry = byBill.get(item.bill.id);
+      if (!entry) {
+        entry = { bill: item.bill, items: [] };
+        byBill.set(item.bill.id, entry);
+        entries.push(entry);
+      }
+      entry.items.push(item);
     });
+    return entries;
   }
 
   function groupBills(bills) {
@@ -649,6 +777,7 @@ try {
       isSub: b.isSub === true || b.isSub === false ? b.isSub : null,
       cycle: b.cycle || null,
       anchor: b.anchor || '',
+      endsOn: b.endsOn || '',
       cancelInfo: b.cancelInfo || '',
       prevAmount: b.prevAmount == null ? null : b.prevAmount,
       amountChangedAt: b.amountChangedAt || null
@@ -664,6 +793,10 @@ try {
       }
       state.paid[key] = state.paid[key].filter(function (id) { return ids.has(id); });
     });
+    // Signed in, the occurrence rows are loaded before the bills are, so only prune on this device's own list.
+    Object.keys(state.occ).forEach(function (id) {
+      if ((!householdId && !ids.has(id)) || !state.occ[id] || !state.occ[id].length) delete state.occ[id];
+    });
   }
 
   function save() {
@@ -672,6 +805,7 @@ try {
       localStorage.setItem(KEY, JSON.stringify({
         bills: state.bills.map(persistShape),
         paid: state.paid,
+        occ: state.occ,
         goals: state.goals,
         debts: state.debts,
         settings: state.settings
@@ -746,7 +880,7 @@ try {
   }
 
   function loadState() {
-    var empty = { bills: [], paid: {}, goals: [], debts: [], settings: defaultSettings() };
+    var empty = { bills: [], paid: {}, occ: {}, goals: [], debts: [], settings: defaultSettings() };
     try {
       var raw = localStorage.getItem(KEY);
       if (!raw) return empty;
@@ -768,9 +902,20 @@ try {
           paid[key] = data.paid[key].filter(function (id) { return typeof id === 'string'; });
         });
       }
+      var occ = {};
+      if (data && data.occ && typeof data.occ === 'object') {
+        Object.keys(data.occ).forEach(function (id) {
+          if (!Array.isArray(data.occ[id])) return;
+          var dates = data.occ[id].filter(function (iso) { return typeof iso === 'string' && parseISODate(iso); })
+            .map(function (iso) { return iso.slice(0, 10); });
+          if (dates.length) occ[id] = Array.from(new Set(dates)).sort();
+        });
+      }
       return {
         bills: bills,
         paid: paid,
+        occ: occ,
+        occFresh: !(data && data.occ && typeof data.occ === 'object'),
         goals: (data && Array.isArray(data.goals) ? data.goals : []).map(cleanGoal).filter(Boolean),
         debts: (data && Array.isArray(data.debts) ? data.debts : []).map(cleanDebt).filter(Boolean),
         settings: cleanSettings(data && data.settings)
@@ -953,16 +1098,17 @@ try {
   function updateTotals() {
     var total = 0;
     var paidSum = 0;
-    state.bills.forEach(function (b) {
-      total += b.amount;
-      if (isPaid(b.id)) paidSum += b.amount;
+    var items = allItems();
+    items.forEach(function (item) {
+      total += item.bill.amount;
+      if (itemPaid(item)) paidSum += item.bill.amount;
     });
     total = roundMoney(total);
     paidSum = roundMoney(paidSum);
     var still = roundMoney(Math.max(0, total - paidSum));
     var ratio = total > 0 ? paidSum / total : 0;
     var pct = Math.round(ratio * 100);
-    stillLabel.textContent = state.bills.length && still === 0 ? 'All caught up' : 'Still to pay';
+    stillLabel.textContent = items.length && still === 0 ? 'All caught up' : 'Still to pay';
     tweenMoney(stillEl, still);
     tweenMoney(totalEl, total);
     tweenMoney(paidEl, paidSum);
@@ -1025,32 +1171,11 @@ try {
     return node;
   }
 
-  function billCard(bill) {
-    var paid = isPaid(bill.id);
-    var card = document.createElement('article');
-    card.className = 'bill glass' + (paid ? ' is-paid' : '');
-    card.dataset.id = bill.id;
-    card.dataset.who = bill.who || '';
+  function makeItem(bill, iso) {
+    return { bill: bill, iso: iso || '', date: iso ? parseISODate(iso) : null, key: itemKey(bill, iso) };
+  }
 
-    var check = document.createElement('button');
-    check.type = 'button';
-    check.className = 'check';
-    check.setAttribute('aria-pressed', paid ? 'true' : 'false');
-    check.setAttribute('aria-label', (paid ? 'Mark ' + bill.bill + ' not paid' : 'Mark ' + bill.bill + ' paid'));
-    check.innerHTML = '<span class="face"><svg viewBox="0 0 24 24" class="tick" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7.5"></path></svg></span>';
-
-    var main = document.createElement('button');
-    main.type = 'button';
-    main.className = 'bill-main';
-    var sr = el('span', 'sr', 'Edit ');
-    var name = el('span', 'name', bill.bill);
-    var figures = el('div', 'figures');
-    figures.append(
-      el('span', 'amount', formatCAD(bill.amount)),
-      el('span', 'due', bill.due || 'No day'),
-      el('span', 'paid-tag', 'Paid')
-    );
-    figures.lastChild.setAttribute('aria-hidden', 'true');
+  function buildMeta(bill, ctx) {
     var meta = el('p', 'meta');
     function sep() {
       if (!meta.childNodes.length) return;
@@ -1068,12 +1193,11 @@ try {
       sep();
       meta.appendChild(el('span', 'pay', bill.payFrom));
     }
-    var ctx = dctx();
     if (billCycle(bill) === 'biweekly') {
       var cnt = monthOccurrences(bill, ctx.today.getFullYear(), ctx.today.getMonth(), ctx).length;
       if (cnt) {
         sep();
-        meta.appendChild(el('span', 'occ', '\u00d7' + cnt + ' this month' + (isEstimated(bill, ctx) ? ' (est.)' : '')));
+        meta.appendChild(el('span', 'occ', '×' + cnt + ' this month' + (isEstimated(bill, ctx) ? ' (est.)' : '')));
       }
     }
     var pc = priceChange(bill, ctx);
@@ -1081,10 +1205,79 @@ try {
       sep();
       meta.appendChild(pricePill(pc));
     }
-    main.append(sr, name, figures, meta);
+    return meta;
+  }
+
+  // Small read-only line under the bill, e.g. how to cancel. Plain text only.
+  function noteLine(bill) {
+    return el('p', 'note', bill.cancelInfo);
+  }
+
+  function billCard(bill, item) {
+    var paid = itemPaid(item);
+    var card = document.createElement('article');
+    card.className = 'bill glass' + (paid ? ' is-paid' : '');
+    card.dataset.id = bill.id;
+    card.dataset.who = bill.who || '';
+
+    var check = checkButton(bill, paid, true, '');
+
+    var main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'bill-main';
+    var sr = el('span', 'sr', 'Edit ');
+    var name = el('span', 'name', bill.bill);
+    var figures = el('div', 'figures');
+    figures.append(
+      el('span', 'amount', formatCAD(bill.amount)),
+      el('span', 'due', bill.due || 'No day'),
+      el('span', 'paid-tag', 'Paid')
+    );
+    figures.lastChild.setAttribute('aria-hidden', 'true');
+    main.append(sr, name, figures, buildMeta(bill, dctx()));
+    if (bill.cancelInfo) main.appendChild(noteLine(bill));
     card.append(check, main);
-    applyDueDecor(card, bill);
+    decorItem(card, item);
     return card;
+  }
+
+  // One biweekly bill: the name once, then a checkable row per occurrence.
+  function multiCard(bill, items) {
+    var card = document.createElement('article');
+    card.className = 'bill multi glass';
+    card.dataset.id = bill.id;
+    card.dataset.who = bill.who || '';
+    var head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'bill-main multi-head';
+    var figures = el('div', 'figures');
+    figures.append(el('span', 'amount', formatCAD(bill.amount) + ' each'), el('span', 'due', bill.due || 'Every 2 weeks'));
+    head.append(el('span', 'sr', 'Edit '), el('span', 'name', bill.bill), figures, buildMeta(bill, dctx()));
+    if (bill.cancelInfo) head.appendChild(noteLine(bill));
+    card.appendChild(head);
+    var rows = el('div', 'occs');
+    items.forEach(function (item) { rows.appendChild(occRow(item)); });
+    card.appendChild(rows);
+    decorCard(card);
+    return card;
+  }
+
+  function occRow(item) {
+    var bill = item.bill;
+    var paid = itemPaid(item);
+    var row = el('div', 'occ-row' + (paid ? ' is-paid' : ''));
+    row.dataset.id = bill.id;
+    row.dataset.occ = item.iso;
+    var main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'bill-main';
+    var figures = el('div', 'figures');
+    figures.append(el('span', 'amount', formatCAD(bill.amount)), el('span', 'paid-tag', 'Paid'));
+    figures.lastChild.setAttribute('aria-hidden', 'true');
+    main.append(el('span', 'sr', 'Edit '), el('span', 'name occ-date', longDate(item.date)), figures, el('p', 'meta'));
+    row.append(checkButton(bill, paid, true, item.iso), main);
+    decorItem(row, item);
+    return row;
   }
 
   function pricePill(pc) {
@@ -1094,21 +1287,30 @@ try {
     return pill;
   }
 
-  function applyDueDecor(card, bill) {
-    var info = dueInfo.get(bill.id);
-    card.classList.toggle('due-soon', Boolean(info));
-    card.classList.toggle('overdue', Boolean(info && info.kind === 'overdue'));
-    var old = card.querySelector('.due-pill');
+  // node is the plain card, or one occurrence row inside a multi card.
+  function decorItem(node, item) {
+    var info = dueInfo.get(item.key);
+    if (!item.iso) {
+      node.classList.toggle('due-soon', Boolean(info));
+      node.classList.toggle('overdue', Boolean(info && info.kind === 'overdue'));
+    }
+    var old = node.querySelector('.due-pill');
     if (old) {
       var prev = old.previousSibling;
       if (prev && prev.classList && prev.classList.contains('sep')) prev.remove();
       old.remove();
     }
-    if (!info) return;
-    var meta = card.querySelector('.meta');
-    if (!meta) return;
-    var pill = el('span', 'pill due-pill ' + info.kind, info.label);
-    meta.insertBefore(pill, meta.firstChild);
+    if (info) {
+      var meta = node.querySelector('.meta');
+      if (meta) meta.insertBefore(el('span', 'pill due-pill ' + info.kind, info.label), meta.firstChild);
+    }
+    if (item.iso) decorCard(node.closest('.bill'));
+  }
+
+  function decorCard(card) {
+    if (!card) return;
+    card.classList.toggle('due-soon', Boolean(card.querySelector('.occ-row .due-pill')));
+    card.classList.toggle('overdue', Boolean(card.querySelector('.occ-row .due-pill.overdue')));
   }
 
   function emptyState() {
@@ -1132,6 +1334,11 @@ try {
 
   function filteredEmpty() {
     var wrap = el('div', 'empty glass');
+    if (filter === 'all') {
+      wrap.appendChild(el('h2', null, 'Nothing to pay this month'));
+      wrap.appendChild(el('p', null, 'Every bill here has ended or has no payment left this month.'));
+      return wrap;
+    }
     wrap.appendChild(el('h2', null, 'Nothing in this filter'));
     wrap.appendChild(el('p', null, 'No bills match. Show the full list to see everything saved on this phone.'));
     var btn = el('button', 'btn ghost', 'Show all');
@@ -1141,6 +1348,24 @@ try {
     return wrap;
   }
 
+  function endedBills() {
+    var ctx = dctx();
+    return state.bills.filter(function (b) { return billEnded(b, ctx); });
+  }
+
+  function openEnded() {
+    var ended = endedBills();
+    openG('Ended bills', function (body) {
+      body.appendChild(el('p', 'fine', 'These passed their end date, so they are off the list and the totals. Open one to change or clear the end date.'));
+      ended.forEach(function (bill) {
+        var b = el('button', 'btn ghost', bill.bill + ' · ended ' + shortDate(parseISODate(bill.endsOn)));
+        b.type = 'button';
+        b.addEventListener('click', function () { closeG(); setTimeout(function () { openEdit(bill.id); }, 320); });
+        body.appendChild(b);
+      });
+    });
+  }
+
   function renderList() {
     listEl.replaceChildren();
     demoFooter.hidden = state.bills.length === 0;
@@ -1148,18 +1373,30 @@ try {
       listEl.appendChild(emptyState());
       return;
     }
-    var bills = visibleBills();
-    if (!bills.length) {
+    var entries = visibleEntries();
+    if (!entries.length) {
       listEl.appendChild(filteredEmpty());
-      return;
+    } else {
+      var byId = new Map();
+      entries.forEach(function (e) { byId.set(e.bill.id, e.items); });
+      groupBills(entries.map(function (e) { return e.bill; })).forEach(function (group) {
+        var section = document.createElement('section');
+        section.className = 'group';
+        section.appendChild(el('h2', 'group-label', group.label));
+        group.items.forEach(function (bill) {
+          var items = byId.get(bill.id);
+          section.appendChild(items[0].iso ? multiCard(bill, items) : billCard(bill, items[0]));
+        });
+        listEl.appendChild(section);
+      });
     }
-    groupBills(bills).forEach(function (group) {
-      var section = document.createElement('section');
-      section.className = 'group';
-      section.appendChild(el('h2', 'group-label', group.label));
-      group.items.forEach(function (bill) { section.appendChild(billCard(bill)); });
-      listEl.appendChild(section);
-    });
+    var ended = endedBills().length;
+    if (ended) {
+      var more = el('button', 'text-btn', 'Ended bills (' + ended + ')');
+      more.type = 'button';
+      more.dataset.action = 'ended';
+      listEl.appendChild(more);
+    }
   }
 
   function renderAll() {
@@ -1194,35 +1431,52 @@ try {
   }
 
   // The one place that writes paid state (local + Supabase). Every checkbox in every view goes through here.
-  function applyPaid(id) {
+  // iso is set for one occurrence of a biweekly bill, empty for a whole-bill tick.
+  function applyPaid(id, iso) {
     var bill = state.bills.find(function (b) { return b.id === id; });
     if (!bill) return null;
-    var next = !isPaid(id);
-    var key = monthKey();
-    var list = new Set(state.paid[key] || []);
-    if (next) list.add(id);
-    else list.delete(id);
-    state.paid[key] = Array.from(list);
-    save();
-    if (householdId) pushPaid(id, next);
-    return { bill: bill, paid: next };
+    var next;
+    if (iso) {
+      next = !occPaid(id, iso);
+      setOccPaid(id, iso, next);
+      mirrorPaidFlag(bill, dctx());
+      save();
+      if (householdId) pushOcc(bill, iso, next);
+    } else {
+      next = !isPaid(id);
+      var key = monthKey();
+      var list = new Set(state.paid[key] || []);
+      if (next) list.add(id);
+      else list.delete(id);
+      state.paid[key] = Array.from(list);
+      save();
+      if (householdId) pushPaid(id, next);
+    }
+    return { bill: bill, paid: next, iso: iso || '' };
+  }
+
+  function itemSelector(id, iso) {
+    var esc = function (v) { return window.CSS && CSS.escape ? CSS.escape(v) : v; };
+    if (iso) return '[data-id="' + esc(id) + '"][data-occ="' + esc(iso) + '"]';
+    return '[data-id="' + esc(id) + '"]:not([data-occ]):not(.multi)';
   }
 
   function togglePaid(btn) {
     var holder = btn.closest('[data-id]');
     if (!holder) return;
     var id = holder.dataset.id;
-    var res = applyPaid(id);
+    var iso = holder.dataset.occ || '';
+    var res = applyPaid(id, iso);
     if (!res) return;
     var next = res.paid;
     var bill = res.bill;
-    var escId = window.CSS && CSS.escape ? CSS.escape(id) : id;
-    document.querySelectorAll('[data-id="' + escId + '"]').forEach(function (node) {
+    var sel = itemSelector(id, iso);
+    document.querySelectorAll(sel).forEach(function (node) {
       node.classList.toggle('is-paid', next);
       var cb = node.querySelector('.check');
       if (cb) {
         cb.setAttribute('aria-pressed', next ? 'true' : 'false');
-        cb.setAttribute('aria-label', next ? 'Mark ' + bill.bill + ' not paid' : 'Mark ' + bill.bill + ' paid');
+        cb.setAttribute('aria-label', checkLabel(bill, iso, next));
       }
     });
     holder.classList.remove('leaving');
@@ -1237,20 +1491,21 @@ try {
     updateCounts();
     renderBanner();
     renderRecap();
-    var card = listEl.querySelector('[data-id="' + escId + '"]');
-    if (card) applyDueDecor(card, bill);
+    var item = makeItem(bill, iso);
+    var node = listEl.querySelector(sel);
+    if (node) decorItem(node, item);
     if (currentTab === 'calendar') setTimeout(function () { if (currentTab === 'calendar') renderCalendar(); }, 420);
-    if (holder === card) {
+    if (holder === node) {
       if ((filter === 'unpaid' || filter === 'due') && next) {
-        card.classList.add('leaving');
+        node.classList.add('leaving');
         setTimeout(function () {
-          if ((filter === 'unpaid' || filter === 'due') && isPaid(id)) renderList();
+          if ((filter === 'unpaid' || filter === 'due') && itemPaid(item)) renderList();
         }, 340);
       }
       if (filter === 'paid' && !next) {
-        card.classList.add('leaving');
+        node.classList.add('leaving');
         setTimeout(function () {
-          if (filter === 'paid' && !isPaid(id)) renderList();
+          if (filter === 'paid' && !itemPaid(item)) renderList();
         }, 340);
       }
     }
@@ -1285,6 +1540,7 @@ try {
     formEl.elements.sub.value = bill.isSub === true ? 'yes' : bill.isSub === false ? 'no' : 'auto';
     formEl.elements.cycle.value = bill.cycle || 'auto';
     formEl.elements.anchor.value = bill.anchor || '';
+    formEl.elements.ends.value = bill.endsOn || '';
     formEl.elements.cancel.value = bill.cancelInfo || '';
     deleteBtn.hidden = false;
     sheetTitle.textContent = 'Edit bill';
@@ -1338,6 +1594,7 @@ try {
       isSub: formEl.elements.sub.value === 'yes' ? true : formEl.elements.sub.value === 'no' ? false : null,
       cycle: CYCLES.indexOf(formEl.elements.cycle.value) === -1 ? null : formEl.elements.cycle.value,
       anchor: parseISODate(formEl.elements.anchor.value) ? formEl.elements.anchor.value : '',
+      endsOn: parseISODate(formEl.elements.ends.value) ? formEl.elements.ends.value : '',
       cancelInfo: cleanText(formEl.elements.cancel.value, 300),
       prevAmount: previous ? previous.prevAmount : null,
       amountChangedAt: previous ? previous.amountChangedAt : null
@@ -1361,7 +1618,8 @@ try {
     setFilter('all');
     closeSheet();
     renderAll();
-    toast(wasEdit ? 'Bill updated' : 'Bill added');
+    if (householdId && data.endsOn && !cloudEndsOn) toast('Saved here. The end date will not sync until the database is updated.');
+    else toast(wasEdit ? 'Bill updated' : 'Bill added');
     var node = listEl.querySelector('[data-id="' + (window.CSS && CSS.escape ? CSS.escape(data.id) : data.id) + '"]');
     if (node && node.scrollIntoView) {
       node.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' });
@@ -1382,11 +1640,22 @@ try {
       if (!ok) return;
       var id = bill.id;
       state.bills = state.bills.filter(function (b) { return b.id !== id; });
+      delete state.occ[id];
       save();
       if (householdId) pushDelete(id);
       closeSheet();
       renderAll();
       toast('Bill deleted');
+    });
+  }
+
+  // Drops every occurrence tick dated in the current month (the whole-bill ticks are cleared separately).
+  function clearMonthOcc() {
+    var prefix = monthKey() + '-';
+    Object.keys(state.occ).forEach(function (id) {
+      var keep = state.occ[id].filter(function (iso) { return iso.indexOf(prefix) !== 0; });
+      if (keep.length) state.occ[id] = keep;
+      else delete state.occ[id];
     });
   }
 
@@ -1402,9 +1671,13 @@ try {
     }).then(function (ok) {
       if (!ok) return;
       state.paid[monthKey()] = [];
+      clearMonthOcc();
       save();
       renderAll();
-      if (householdId) pushResetPaid();
+      if (householdId) {
+        pushResetOcc();
+        pushResetPaid();
+      }
       toast('Cleared paid ticks for ' + label);
     });
   }
@@ -1413,6 +1686,7 @@ try {
     var run = function () {
       state.bills = DEMO.map(function (item) { return normalizeImported(item); });
       state.paid[monthKey()] = [];
+      state.occ = {};
       save();
       setFilter('all');
       renderAll();
@@ -1556,6 +1830,7 @@ try {
   function replaceBills(bills) {
     state.bills = bills;
     state.paid[monthKey()] = [];
+    state.occ = {};
     save();
     setFilter('all');
     renderAll();
@@ -1656,6 +1931,7 @@ try {
     if (target.closest('[data-action="import"]')) { openImport(); return; }
     if (target.closest('[data-action="add"]')) { openNew(); return; }
     if (target.closest('[data-action="show-all"]')) { setFilter('all'); return; }
+    if (target.closest('[data-action="ended"]')) { openEnded(); return; }
     var check = target.closest('.check');
     if (check) { togglePaid(check); return; }
     var main = target.closest('.bill-main');
@@ -1902,7 +2178,7 @@ try {
   }
 
   function toCloud(bill, sort, paid) {
-    return {
+    var row = {
       id: bill.id,
       household_id: householdId,
       bill: bill.bill,
@@ -1919,6 +2195,8 @@ try {
       anchor_date: bill.anchor || null,
       cancel_info: bill.cancelInfo || null
     };
+    if (cloudEndsOn) row.ends_on = bill.endsOn || null;
+    return row;
   }
 
   function fromCloud(row) {
@@ -1934,6 +2212,7 @@ try {
       isSub: row.is_subscription === true || row.is_subscription === false ? row.is_subscription : null,
       cycle: CYCLES.indexOf(row.billing_cycle) === -1 ? null : row.billing_cycle,
       anchor: parseISODate(row.anchor_date) ? String(row.anchor_date).slice(0, 10) : '',
+      endsOn: parseISODate(row.ends_on) ? String(row.ends_on).slice(0, 10) : '',
       cancelInfo: cleanText(row.cancel_info, 300),
       prevAmount: numOrNull(row.prev_amount),
       amountChangedAt: row.amount_changed_at || null
@@ -1941,19 +2220,27 @@ try {
     return bill;
   }
 
+  // The ends_on column only exists once sql/04 is applied; until then it is left out of writes.
+  function noteCloudColumns(rows) {
+    if (rows && rows.length) cloudEndsOn = Object.prototype.hasOwnProperty.call(rows[0], 'ends_on');
+  }
+
   function applyCloudRows(rows) {
+    noteCloudColumns(rows);
     var bills = (rows || []).map(fromCloud);
     var paidIds = (rows || []).filter(function (row) { return row.paid; }).map(function (row) { return row.id; });
     var before = stateSig();
     state.bills = bills;
     state.paid[monthKey()] = paidIds;
+    var known = new Set(bills.map(function (b) { return b.id; }));
+    Object.keys(state.occ).forEach(function (id) { if (!known.has(id)) delete state.occ[id]; });
     if (stateSig() === before) return;
     save();
     renderAll();
   }
 
   function billExtraSig(bill) {
-    return [bill.isSub, bill.cycle || '', bill.anchor || '', bill.cancelInfo || '',
+    return [bill.isSub, bill.cycle || '', bill.anchor || '', bill.endsOn || '', bill.cancelInfo || '',
       bill.prevAmount == null ? '' : bill.prevAmount, bill.amountChangedAt || ''].join('|');
   }
 
@@ -1980,7 +2267,8 @@ try {
   function rememberBackup(bills, paidIds) {
     deviceBackup = {
       bills: bills.map(function (bill) { return persistShape(bill); }),
-      paidIds: (paidIds || []).slice()
+      paidIds: (paidIds || []).slice(),
+      occ: JSON.parse(JSON.stringify(state.occ))
     };
     try { sessionStorage.setItem(BACKUP_KEY, JSON.stringify(deviceBackup)); } catch (err) { /* ignore */ }
   }
@@ -2008,6 +2296,7 @@ try {
   function reportCloudError(fallback) {
     toast(fallback || 'Could not sync that change.');
     refreshFromCloud();
+    loadOccurrences();
   }
 
   function muteRemote(delay) {
@@ -2024,13 +2313,14 @@ try {
 
   function stateSig() {
     var paid = new Set(state.paid[monthKey()] || []);
-    return state.bills.map(function (bill) {
+    var bills = state.bills.map(function (bill) {
       return [
         bill.id, bill.bill, bill.amount, bill.due || '', bill.payFrom || '',
         bill.who || '', bill.category || '', String(bill.sort == null ? '' : bill.sort),
-        billExtraSig(bill), paid.has(bill.id) ? '1' : '0'
+        billExtraSig(bill), paid.has(bill.id) ? '1' : '0', (state.occ[bill.id] || []).join(',')
       ].join('\u0001');
     }).sort().join('\n');
+    return bills + '\n#' + (trackOcc() ? 'occ' : 'month');
   }
 
   function refreshFromCloud() {
@@ -2047,6 +2337,7 @@ try {
     refreshTimer = setTimeout(function () {
       refreshTimer = 0;
       refreshFromCloud();
+      if (!remoteMuted) loadOccurrences();
     }, 80);
   }
 
@@ -2055,7 +2346,7 @@ try {
     if (householdId && rolloverMonth && rolloverMonth !== monthKey()) {
       runRollover().then(function (outcome) {
         if (outcome === 'reset') toast('New month \u2014 paid ticks reset (last month saved to history)');
-        return refreshFromCloud().then(function () { return loadAllExtras(false); });
+        return refreshFromCloud().then(loadOccurrences).then(function () { return loadAllExtras(false); });
       });
       return;
     }
@@ -2073,6 +2364,117 @@ try {
     return Promise.resolve(supabase.rpc('bills_month_rollover', { p_household: householdId })).then(function (res) {
       return res && !res.error ? res.data : null;
     }, function () { return null; });
+  }
+
+  /* ---------- Occurrence ticks for biweekly bills (bill_occurrence_paid) ---------- */
+
+  var OCC_TABLE = 'bill_occurrence_paid';
+
+  // Loads the household's ticked occurrences. If the table is missing or errors, biweekly bills
+  // fall back to the old one-tick-per-month behaviour (occCloud stays false).
+  function loadOccurrences() {
+    if (!supabase || !householdId) return Promise.resolve();
+    var id = householdId;
+    return Promise.resolve(
+      supabase.from(OCC_TABLE).select('bill_id, occ_date').order('occ_date', { ascending: false }).limit(5000)
+    ).then(function (res) {
+      if (id !== householdId) return;
+      if (!res || res.error) {
+        if (occCloud !== true) occCloud = false;
+        return;
+      }
+      var map = {};
+      (res.data || []).forEach(function (row) {
+        var iso = String(row.occ_date || '').slice(0, 10);
+        if (!row.bill_id || !parseISODate(iso)) return;
+        if (!map[row.bill_id]) map[row.bill_id] = [];
+        map[row.bill_id].push(iso);
+      });
+      Object.keys(map).forEach(function (bid) { map[bid].sort(); });
+      var before = stateSig();
+      occCloud = true;
+      state.occ = map;
+      subscribeOcc();
+      if (stateSig() === before) return;
+      save();
+      renderAll();
+    }, function () {
+      if (id === householdId && occCloud !== true) occCloud = false;
+    });
+  }
+
+  function pushOcc(bill, iso, paid) {
+    if (!supabase || !householdId || occCloud !== true) return;
+    var unmute = muteRemote();
+    var table = supabase.from(OCC_TABLE);
+    var req = paid
+      ? table.upsert({ bill_id: bill.id, household_id: householdId, occ_date: iso, paid_by: userId },
+        { onConflict: 'bill_id,occ_date', ignoreDuplicates: true })
+      : table.delete().eq('bill_id', bill.id).eq('occ_date', iso);
+    Promise.resolve(req).then(function (res) {
+      unmute();
+      if (res && res.error) reportCloudError('Could not sync that change.');
+    }, function () { unmute(); reportCloudError('Could not sync that change.'); });
+  }
+
+  function pushOccRows(pairs) {
+    if (!supabase || !householdId || occCloud !== true || !pairs.length) return Promise.resolve();
+    var unmute = muteRemote();
+    var rows = pairs.map(function (p) {
+      return { bill_id: p.id, household_id: householdId, occ_date: p.iso, paid_by: userId };
+    });
+    return Promise.resolve(supabase.from(OCC_TABLE).upsert(rows, { onConflict: 'bill_id,occ_date', ignoreDuplicates: true })).then(function (res) {
+      unmute();
+      if (res && res.error) toast('Could not sync the paid dates.');
+    }, function () { unmute(); toast('Could not sync the paid dates.'); });
+  }
+
+  function occPairs(ids) {
+    var out = [];
+    ids.forEach(function (id) {
+      (state.occ[id] || []).forEach(function (iso) { out.push({ id: id, iso: iso }); });
+    });
+    return out;
+  }
+
+  function pushResetOcc() {
+    if (!supabase || !householdId || occCloud !== true) return;
+    var first = monthKey() + '-01';
+    var d = new Date();
+    var last = monthKey() + '-' + String(daysInMonthOf(d.getFullYear(), d.getMonth()));
+    var unmute = muteRemote();
+    Promise.resolve(supabase.from(OCC_TABLE).delete().eq('household_id', householdId).gte('occ_date', first).lte('occ_date', last)).then(function (res) {
+      unmute();
+      if (res && res.error) reportCloudError('Could not sync the reset.');
+    }, function () { unmute(); reportCloudError('Could not sync the reset.'); });
+  }
+
+  function onRemoteOcc(payload) {
+    if (remoteMuted || !payload || occCloud !== true) return;
+    var event = payload.eventType || payload.event;
+    var row = event === 'DELETE' ? payload.old : payload.new;
+    if (!row || !row.bill_id || !row.occ_date) return;
+    if (event !== 'DELETE' && row.household_id && householdId && row.household_id !== householdId) return;
+    var bill = state.bills.find(function (b) { return b.id === row.bill_id; });
+    if (!bill) return;
+    var before = stateSig();
+    setOccPaid(bill.id, String(row.occ_date).slice(0, 10), event !== 'DELETE');
+    mirrorPaidFlag(bill, dctx());
+    if (stateSig() === before) return;
+    save();
+    renderAll();
+  }
+
+  // Its own channel, so a missing table or publication can never take the bills channel down with it.
+  function subscribeOcc() {
+    if (!supabase || !householdId || !realtimeChannel || occChannel || occCloud !== true) return;
+    var filter = 'household_id=eq.' + householdId;
+    occChannel = supabase.channel('household-occ:' + householdId)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: OCC_TABLE, filter: filter }, onRemoteOcc)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: OCC_TABLE, filter: filter }, onRemoteOcc)
+      // The old row of a DELETE only has the primary key, so it cannot be filtered by household.
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: OCC_TABLE }, onRemoteOcc);
+    occChannel.subscribe();
   }
 
   /* ---------- Household extras: settings, goals, debts, history ---------- */
@@ -2203,7 +2605,7 @@ try {
     var sort = typeof bill.sort === 'number' ? bill.sort : nextSort();
     bill.sort = sort;
     var unmute = muteRemote();
-    supabase.from('bills').update({
+    var fields = {
       household_id: householdId,
       bill: bill.bill,
       amount: bill.amount,
@@ -2211,14 +2613,18 @@ try {
       pay_from: bill.payFrom || '',
       who: bill.who || '',
       category: bill.category || 'Other',
-      paid: isPaid(bill.id),
       sort: sort,
       updated_by: userId,
       is_subscription: bill.isSub === true || bill.isSub === false ? bill.isSub : null,
       billing_cycle: bill.cycle || null,
       anchor_date: bill.anchor || null,
       cancel_info: bill.cancelInfo || null
-    }).eq('id', bill.id).eq('household_id', householdId).then(function (res) {
+    };
+    // For per-occurrence bills the server keeps bills.paid in step with the occurrence rows; writing it
+    // here from a stale local copy would flip an occurrence.
+    if (!occMode(bill, dctx())) fields.paid = isPaid(bill.id);
+    if (cloudEndsOn) fields.ends_on = bill.endsOn || null;
+    supabase.from('bills').update(fields).eq('id', bill.id).eq('household_id', householdId).then(function (res) {
       unmute();
       if (res.error) reportCloudError('Could not sync that change.');
       else setTimeout(refreshFromCloud, 1000);
@@ -2228,14 +2634,16 @@ try {
   function pushInsert(bills) {
     if (!supabase || !householdId || !bills.length) return;
     var unmute = muteRemote();
+    var ctx = dctx();
     var rows = bills.map(function (bill) {
       if (typeof bill.sort !== 'number') bill.sort = nextSort();
-      return toCloud(bill, bill.sort, isPaid(bill.id));
+      return toCloud(bill, bill.sort, billFlag(bill, ctx));
     });
-    supabase.from('bills').insert(rows).then(function (res) {
+    return supabase.from('bills').insert(rows).then(function (res) {
       unmute();
-      if (res.error) reportCloudError('Could not sync the new bills.');
-    }, function () { unmute(); reportCloudError('Could not sync the new bills.'); });
+      if (res.error) { reportCloudError('Could not sync the new bills.'); return false; }
+      return true;
+    }, function () { unmute(); reportCloudError('Could not sync the new bills.'); return false; });
   }
 
   function pushPaid(id, paid) {
@@ -2276,10 +2684,11 @@ try {
   function pushReplace(bills) {
     if (!supabase || !householdId) return Promise.resolve();
     var unmute = muteRemote(1200);
+    var ctx = dctx();
     var rows = bills.map(function (bill, index) {
       var sort = typeof bill.sort === 'number' ? bill.sort : index;
       bill.sort = sort;
-      return toCloud(bill, sort, isPaid(bill.id));
+      return toCloud(bill, sort, billFlag(bill, ctx));
     });
     return supabase.from('bills').delete().eq('household_id', householdId).then(function (del) {
       if (del.error) throw del.error;
@@ -2305,6 +2714,7 @@ try {
       state.bills = state.bills.filter(function (bill) { return bill.id !== oldId; });
       var key = monthKey();
       state.paid[key] = (state.paid[key] || []).filter(function (id) { return id !== oldId; });
+      delete state.occ[oldId];
       if (stateSig() === before) return;
       save();
       renderAll();
@@ -2313,6 +2723,7 @@ try {
     var row = payload.new;
     if (!row || !row.id) return;
     if (row.household_id && householdId && row.household_id !== householdId) return;
+    noteCloudColumns([row]);
     var bill = fromCloud(row);
     var index = state.bills.findIndex(function (item) { return item.id === bill.id; });
     if (index >= 0) state.bills[index] = bill;
@@ -2346,26 +2757,31 @@ try {
       });
     });
     realtimeChannel.subscribe();
+    subscribeOcc();
   }
 
   function unsubscribe() {
     if (supabase && realtimeChannel) supabase.removeChannel(realtimeChannel);
     realtimeChannel = null;
+    if (supabase && occChannel) supabase.removeChannel(occChannel);
+    occChannel = null;
   }
 
   function clearSignedIn() {
     householdId = null;
     userEmail = '';
     userId = null;
+    occCloud = null;
     signInSettled = false;
     unsubscribe();
     renderAccount();
   }
 
-  function reconcile(snapshot, paidIds) {
+  function reconcile(snapshot, paidIds, snapshotOcc) {
     return supabase.from('bills').select('*').order('sort', { ascending: true, nullsFirst: false }).then(function (res) {
       if (res.error) throw res.error;
       var cloud = res.data || [];
+      noteCloudColumns(cloud);
       var merged = cloud.map(fromCloud);
       var seen = new Set(merged.map(mergeKey));
       var added = [];
@@ -2388,11 +2804,22 @@ try {
       });
       state.bills = merged;
       state.paid[monthKey()] = Array.from(paid);
+      // Ticks this device had for bills the household did not have yet go up with those bills.
+      var addedIds = added.map(function (bill) { return bill.id; });
+      if (occCloud === true) {
+        addedIds.forEach(function (id) {
+          if (snapshotOcc && snapshotOcc[id] && snapshotOcc[id].length) state.occ[id] = snapshotOcc[id].slice();
+        });
+      }
       save();
       renderAll();
       clearBackup();
       renderAccount();
-      if (added.length) return pushInsert(added);
+      if (added.length) {
+        return Promise.resolve(pushInsert(added)).then(function (ok) {
+          if (ok) return pushOccRows(occPairs(addedIds));
+        });
+      }
       return null;
     });
   }
@@ -2414,12 +2841,15 @@ try {
       householdId = typeof res.data === 'string' ? res.data : String(res.data);
       var snapshot = state.bills.map(persistShape);
       var paidIds = (state.paid[monthKey()] || []).slice();
+      var snapshotOcc = JSON.parse(JSON.stringify(state.occ));
       clearAuthError();
       if (authSheet && !authSheet.hidden) closeAuth();
       renderAccount();
       return runRollover().then(function (outcome) {
         if (token !== sessionToken || !householdId) return null;
-        return reconcile(snapshot, paidIds).then(function () {
+        return loadOccurrences().then(function () {
+          return reconcile(snapshot, paidIds, snapshotOcc);
+        }).then(function () {
           if (token !== sessionToken || !householdId) return;
           subscribe(session);
           renderAccount();
@@ -2634,12 +3064,14 @@ try {
       if (!ok || !deviceBackup) return;
       state.bills = deviceBackup.bills.map(function (bill) { return persistShape(bill); });
       state.paid[monthKey()] = (deviceBackup.paidIds || []).slice();
+      state.occ = deviceBackup.occ && typeof deviceBackup.occ === 'object' ? deviceBackup.occ : {};
       save();
       renderAll();
       var pendingUpload = deviceBackup;
       clearBackup();
       renderAccount();
-      pushReplace(state.bills);
+      var replaced = pushReplace(state.bills);
+      Promise.resolve(replaced).then(function () { return pushOccRows(occPairs(Object.keys(state.occ))); });
       toast('Uploaded ' + billsWord(pendingUpload.bills.length) + ' from this phone.');
     });
   }
@@ -2866,27 +3298,33 @@ try {
 
   /* ---------- Bill tables with checkbox column ---------- */
 
-  function checkButton(bill, paid, enabled) {
+  function checkLabel(bill, iso, paid) {
+    var what = bill.bill + (iso ? ' (' + shortDate(parseISODate(iso)) + ')' : '');
+    return (paid ? 'Mark ' + what + ' not paid' : 'Mark ' + what + ' paid');
+  }
+
+  function checkButton(bill, paid, enabled, iso) {
     var check = document.createElement('button');
     check.type = 'button';
     check.className = 'check';
     check.disabled = !enabled;
     check.setAttribute('aria-pressed', paid ? 'true' : 'false');
-    check.setAttribute('aria-label', (paid ? 'Mark ' + bill.bill + ' not paid' : 'Mark ' + bill.bill + ' paid'));
+    check.setAttribute('aria-label', checkLabel(bill, iso || '', paid));
     check.innerHTML = '<span class="face"><svg viewBox="0 0 24 24" class="tick" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7.5"></path></svg></span>';
     return check;
   }
 
-  // rows: [{bill, when (string), amount, toggle (bool), paid (bool), note}]
+  // rows: [{bill, iso (occurrence date or ''), when (string), amount, toggle (bool), paid (bool), note}]
   function billTable(rows) {
     var table = el('table', 'btable');
     var tbody = document.createElement('tbody');
     rows.forEach(function (r) {
       var tr = document.createElement('tr');
       tr.dataset.id = r.bill.id;
+      if (r.iso) tr.dataset.occ = r.iso;
       if (r.paid) tr.className = 'is-paid';
       var c1 = el('td', 'c-check');
-      c1.appendChild(checkButton(r.bill, r.paid, r.toggle));
+      c1.appendChild(checkButton(r.bill, r.paid, r.toggle, r.iso));
       var c2 = el('td', 'c-name');
       c2.appendChild(el('span', 'name', r.bill.bill));
       var sub = el('span', 'sub', r.when + (r.note ? ' · ' + r.note : ''));
@@ -2905,12 +3343,16 @@ try {
 
   /* ---------- Due-soon banner (7) ---------- */
 
+  // One entry per bill: its earliest unpaid occurrence that is overdue or inside the due-soon window.
   function dueSoonList() {
-    var list = [];
-    state.bills.forEach(function (bill) {
-      var info = dueInfo.get(bill.id);
-      if (info) list.push({ bill: bill, info: info });
+    var best = new Map();
+    allItems().forEach(function (item) {
+      var info = dueInfo.get(item.key);
+      if (!info) return;
+      var cur = best.get(item.bill.id);
+      if (!cur || info.days < cur.info.days) best.set(item.bill.id, { bill: item.bill, info: info });
     });
+    var list = Array.from(best.values());
     list.sort(function (a, b) { return a.info.days - b.info.days; });
     return list;
   }
@@ -2965,7 +3407,10 @@ try {
 
   function monthRows(month) {
     if (month === monthKey()) {
-      return state.bills.map(function (b) { return { billId: b.id, bill: b.bill, amount: b.amount, paid: isPaid(b.id), who: b.who }; });
+      return allItems().map(function (item) {
+        var b = item.bill;
+        return { billId: b.id, bill: b.bill + (item.iso ? ' (' + shortDate(item.date) + ')' : ''), amount: b.amount, paid: itemPaid(item), who: b.who };
+      });
     }
     var fromCloud = historyRows.filter(function (r) { return r.month === month; });
     if (fromCloud.length) {
@@ -3001,15 +3446,17 @@ try {
 
   function renderRecap() {
     if (!recapEl) return;
-    if (!state.bills.length) { recapEl.hidden = true; return; }
+    if (!state.bills.length || !allItems().length) { recapEl.hidden = true; return; }
     recapEl.hidden = false;
     recapEl.replaceChildren();
     var open = true;
     try { open = localStorage.getItem(RECAP_KEY) !== 'closed'; } catch (err) { open = true; }
     var paidN = 0, unpaidN = 0, paidSum = 0, leftSum = 0;
     var people = {};
-    state.bills.forEach(function (b) {
-      var p = isPaid(b.id);
+    var recapItems = allItems();
+    recapItems.forEach(function (item) {
+      var b = item.bill;
+      var p = itemPaid(item);
       if (p) { paidN += 1; paidSum += b.amount; } else { unpaidN += 1; leftSum += b.amount; }
       var who = b.who || 'Unassigned';
       if (!people[who]) people[who] = { paid: 0, total: 0, n: 0 };
@@ -3029,7 +3476,7 @@ try {
     recapEl.appendChild(head);
     if (!open) return;
     var tiles = el('div', 'recap-tiles');
-    [['Paid', paidN + ' bills', formatCAD(paidSum)], ['Left', unpaidN + ' bills', formatCAD(leftSum)]].forEach(function (t) {
+    [['Paid', billsWord(paidN), formatCAD(paidSum)], ['Left', billsWord(unpaidN), formatCAD(leftSum)]].forEach(function (t) {
       var tile = el('div', 'tile');
       tile.append(el('p', 'kicker', t[0]), el('p', 'stat', t[2]), el('p', 'fine tight', t[1]));
       tiles.appendChild(tile);
@@ -3052,7 +3499,7 @@ try {
     }
     var ctx = dctx();
     var changes = [];
-    state.bills.forEach(function (b) {
+    liveBills().forEach(function (b) {
       var pc = priceChange(b, ctx);
       if (pc) changes.push({ bill: b, pc: pc });
     });
@@ -3072,6 +3519,16 @@ try {
   function compactMoney(n) {
     if (n >= 1000) return '$' + (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k';
     return '$' + Math.round(n);
+  }
+
+  // Paid state of one calendar entry: per occurrence for biweekly bills, this month only for the rest.
+  function calEntry(bill, date, ctx) {
+    var iso = toISODate(date);
+    if (occMode(bill, ctx)) {
+      return { bill: bill, iso: iso, toggle: true, paid: occPaid(bill.id, iso) };
+    }
+    var cur = inCurrentMonth(date, ctx);
+    return { bill: bill, iso: '', toggle: cur, paid: cur && isPaid(bill.id) };
   }
 
   function renderCalendar() {
@@ -3104,7 +3561,7 @@ try {
       monthOccurrences(bill, calView.y, calView.m, ctx).forEach(function (d) {
         var key = toISODate(d);
         if (!dayMap[key]) dayMap[key] = [];
-        dayMap[key].push(bill);
+        dayMap[key].push(calEntry(bill, d, ctx));
       });
     });
     var pays = {};
@@ -3125,9 +3582,9 @@ try {
       if (iso === calSel) cell.classList.add('sel');
       var sum = 0;
       var allPaid = bills.length > 0;
-      bills.forEach(function (b) {
-        sum += b.amount;
-        if (!(inCurrentMonth(date, ctx) && isPaid(b.id))) allPaid = false;
+      bills.forEach(function (entry) {
+        sum += entry.bill.amount;
+        if (!entry.paid) allPaid = false;
       });
       cell.appendChild(el('span', 'dn', String(day)));
       if (pays[iso]) cell.appendChild(el('span', 'pay-badge', 'Pay'));
@@ -3147,8 +3604,8 @@ try {
     var rows = [];
     state.bills.forEach(function (bill) {
       if (!occurrences(bill, selDate, selDate, ctx).length) return;
-      var cur = inCurrentMonth(selDate, ctx);
-      rows.push({ bill: bill, when: bill.due || shortDate(selDate), amount: bill.amount, toggle: cur, paid: cur && isPaid(bill.id), note: isEstimated(bill, ctx) ? 'est.' : '' });
+      var entry = calEntry(bill, selDate, ctx);
+      rows.push({ bill: bill, iso: entry.iso, when: bill.due || shortDate(selDate), amount: bill.amount, toggle: entry.toggle, paid: entry.paid, note: isEstimated(bill, ctx) ? 'est.' : '' });
     });
     if (rows.length) host.appendChild(billTable(rows));
     else host.appendChild(el('p', 'fine', 'No bills on this day.'));
@@ -3162,8 +3619,8 @@ try {
     if (!up.length) host.appendChild(el('p', 'fine', 'Nothing due in the next two weeks.'));
     else {
       host.appendChild(billTable(up.map(function (u) {
-        var cur = inCurrentMonth(u.date, ctx);
-        return { bill: u.bill, when: longDate(u.date), amount: u.bill.amount, toggle: cur, paid: cur && isPaid(u.bill.id), note: isEstimated(u.bill, ctx) ? 'est.' : '' };
+        var entry = calEntry(u.bill, u.date, ctx);
+        return { bill: u.bill, iso: entry.iso, when: longDate(u.date), amount: u.bill.amount, toggle: entry.toggle, paid: entry.paid, note: isEstimated(u.bill, ctx) ? 'est.' : '' };
       })));
     }
   }
@@ -3253,7 +3710,7 @@ try {
       host.appendChild(card);
       return;
     }
-    var pool = state.bills.filter(function (b) { return prefs.paydayAll || b.who === 'Brody' || b.who === 'Joint'; });
+    var pool = liveBills().filter(function (b) { return prefs.paydayAll || b.who === 'Brody' || b.who === 'Joint'; });
     periods.forEach(function (p, idx) {
       var section = el('section', 'period glass');
       var end = addDaysTo(p.end, -1);
@@ -3266,11 +3723,20 @@ try {
       pool.forEach(function (bill) {
         var occ = occurrences(bill, p.start, end, ctx);
         if (!occ.length) return;
+        if (occMode(bill, ctx)) {
+          occ.forEach(function (d) {
+            var entry = calEntry(bill, d, ctx);
+            total += bill.amount;
+            rows.push({ bill: bill, iso: entry.iso, when: shortDate(d), amount: bill.amount, toggle: true, paid: entry.paid, note: '', first: d });
+          });
+          return;
+        }
         var cur = occ.some(function (d) { return inCurrentMonth(d, ctx); });
         var amount = roundMoney(bill.amount * occ.length);
         total += amount;
         rows.push({
           bill: bill,
+          iso: '',
           when: occ.map(shortDate).join(', '),
           amount: amount,
           toggle: cur,
@@ -3331,7 +3797,7 @@ try {
         b.append(txt, el('span', 'chev', '›'));
         host.appendChild(b);
       });
-      host.appendChild(el('p', 'version', 'v10'));
+      host.appendChild(el('p', 'version', 'v12'));
       return;
     }
     var item = MORE_ITEMS.filter(function (i) { return i.id === moreSub; })[0];
@@ -3365,7 +3831,7 @@ try {
   };
 
   function renderSubs(host) {
-    var subs = state.bills.filter(isSubscription).map(function (b) {
+    var subs = liveBills().filter(isSubscription).map(function (b) {
       return { bill: b, cycle: billCycle(b), monthly: monthlyEquivalent(b.amount, billCycle(b)) };
     }).sort(function (a, b) { return b.monthly - a.monthly; });
     var monthly = 0;
@@ -3778,7 +4244,7 @@ try {
     pr.type = 'button';
     pr.dataset.act = 'export-print';
     host.append(csv, pr);
-    host.appendChild(el('p', 'fine', 'The CSV has every bill with its next due date and whether it is paid this month. Print / PDF makes a clean checklist page.'));
+    host.appendChild(el('p', 'fine', 'The CSV has every bill with its next due date and whether it is paid this month. Every-2-weeks bills get one line per payment. Print / PDF makes a clean checklist page.'));
   }
 
   function csvCell(value) {
@@ -3790,11 +4256,13 @@ try {
 
   function exportCsv() {
     var ctx = dctx();
-    var lines = [['Bill', 'Amount', 'Due', 'Next due date', 'Pay from', 'Who', 'Category', 'Subscription', 'Paid this month']];
-    state.bills.forEach(function (b) {
-      var nd = nextDue(b, ctx.today, ctx);
+    var lines = [['Bill', 'Amount', 'Due', 'Next due date', 'Pay from', 'Who', 'Category', 'Subscription', 'Paid this month', 'Ends on']];
+    // Biweekly bills get one line per occurrence this month, each with its own paid state.
+    allItems().forEach(function (item) {
+      var b = item.bill;
+      var nd = item.iso ? item.date : nextDue(b, ctx.today, ctx);
       lines.push([b.bill, b.amount.toFixed(2), b.due, nd ? toISODate(nd) : '', b.payFrom, b.who, b.category,
-        isSubscription(b) ? 'Yes' : 'No', isPaid(b.id) ? 'Yes' : 'No']);
+        isSubscription(b) ? 'Yes' : 'No', itemPaid(item) ? 'Yes' : 'No', b.endsOn || '']);
     });
     var text = lines.map(function (row) { return row.map(csvCell).join(','); }).join('\r\n') + '\r\n';
     var blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
@@ -3827,16 +4295,18 @@ try {
     table.appendChild(head);
     var body = document.createElement('tbody');
     var total = 0, paidSum = 0;
-    var sorted = state.bills.slice().sort(function (a, b) {
+    var sorted = allItems().sort(function (x, y) {
+      var a = x.bill, b = y.bill;
       var da = dueDay(a.due), db = dueDay(b.due);
-      return (da == null ? 99 : da) - (db == null ? 99 : db) || a.bill.localeCompare(b.bill);
+      return (da == null ? 99 : da) - (db == null ? 99 : db) || a.bill.localeCompare(b.bill) || (x.iso < y.iso ? -1 : x.iso > y.iso ? 1 : 0);
     });
-    sorted.forEach(function (b) {
-      var p = isPaid(b.id);
+    sorted.forEach(function (item) {
+      var b = item.bill;
+      var p = itemPaid(item);
       total += b.amount;
       if (p) paidSum += b.amount;
       var tr = document.createElement('tr');
-      tr.append(el('td', 'pc', p ? '☑' : '☐'), el('td', null, b.bill), el('td', null, b.due), el('td', null, b.who),
+      tr.append(el('td', 'pc', p ? '☑' : '☐'), el('td', null, b.bill), el('td', null, item.iso ? shortDate(item.date) : b.due), el('td', null, b.who),
         el('td', null, b.payFrom), el('td', 'num', formatCAD(b.amount)));
       body.appendChild(tr);
     });
@@ -3853,9 +4323,23 @@ try {
     printEl.appendChild(table);
   }
 
+  // One-time, for lists saved before per-occurrence ticks: a ticked biweekly bill counts as its latest occurrence paid.
+  function migrateLocalOcc() {
+    if (!state.occFresh) return;
+    state.occFresh = false;
+    var ctx = dctx();
+    state.bills.forEach(function (bill) {
+      if (!isPaid(bill.id) || !occMode(bill, ctx)) return;
+      var d = latestOccurrence(bill, ctx);
+      if (d) setOccPaid(bill.id, toISODate(d), true);
+    });
+    save();
+  }
+
   function init() {
     cacheDom();
     state = loadState();
+    migrateLocalOcc();
     loadBackup();
     buildFormOptions();
     bind();
@@ -3883,8 +4367,13 @@ try {
     getState: function () { return state; },
     dates: {
       parseDueRule: parseDueRule, billCycle: billCycle, occurrences: occurrences, nextDue: nextDue,
-      paydaysBetween: paydaysBetween, payPeriods: payPeriods, payoffMonths: payoffMonths,
-      monthlyEquivalent: monthlyEquivalent, toISODate: toISODate
+      monthOccurrences: monthOccurrences, paydaysBetween: paydaysBetween, payPeriods: payPeriods,
+      payoffMonths: payoffMonths, monthlyEquivalent: monthlyEquivalent, toISODate: toISODate,
+      latestOccurrence: latestOccurrence, billEnded: billEnded
+    },
+    items: {
+      billItems: billItems, carryOverOccurrence: carryOverOccurrence, occMode: occMode,
+      setOccPaid: setOccPaid, occPaid: occPaid
     },
   };
 
